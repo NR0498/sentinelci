@@ -1,0 +1,26 @@
+app = "sentinelci-control-plane"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  APP_ENV = "production"
+  STORAGE_BACKEND = "local"
+  LOCAL_STORAGE_DIR = "/tmp/sentinelci-storage"
+  SENTINELCI_AUTO_SEED_DEMO = "true"
+  SENTINELCI_KMS_KEY_ID = "kms-v1"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "15s"
+    method = "GET"
+    timeout = "5s"
+    path = "/readyz"

@@ -1,21 +1,27 @@
 import hashlib
+import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.auth.dependencies import get_current_principal
+from app.auth.rbac import require_project_role
+from app.auth.security import Principal
 from app.db.base import utc_now
 from app.db.models import (
     AuditLog,
     FindingWaiver,
     PipelineRun,
-    Project,
     SecurityFinding,
     SecurityPolicy,
 )
 from app.db.session import get_db
+from app.observability.metrics import METRICS
+from app.orchestrator import PipelineOrchestrator
 from app.schemas.domain import (
     FindingInput,
     PaginatedResponse,
@@ -26,8 +32,7 @@ from sentinelci_core.gate import normalize_stage_status
 from sentinelci_core.scoring import calculate_score, empty_counts
 
 router = APIRouter(tags=["runs"])
-
-TERMINAL_RUN_STATUSES = {"passed", "failed", "cancelled", "timed_out"}
+_RUN_NUMBER_LOCK = threading.Lock()
 
 
 def compute_finding_fingerprint(finding: FindingInput) -> str:
@@ -92,11 +97,19 @@ def _evaluate_project_policy(
         )
 
     blocking_counts = empty_counts(include_unknown=True)
+    open_secrets = 0
     for finding in open_findings:
+        if finding.category == "secrets":
+            open_secrets += 1
         if not policy.block_on_unfixed and not finding.fix_available:
             continue
         sev = finding.severity if finding.severity in blocking_counts else "unknown"
         blocking_counts[sev] += 1
+
+    if open_secrets > 0:
+        reasons.append(
+            f"Detected {open_secrets} exposed secret finding(s) (zero-tolerance policy)."
+        )
 
     if blocking_counts["critical"] > policy.max_critical:
         reasons.append(
@@ -137,11 +150,10 @@ def _evaluate_project_policy(
 def create_project_run(
     project_id: uuid.UUID,
     payload: PipelineRunCreate,
+    principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> PipelineRun:
-    project = db.get(Project, project_id)
-    if project is None:
-        raise HTTPException(status_code=404, detail="Project not found.")
+    project, _ = require_project_role(db, principal, project_id, min_role="developer")
 
     policy = db.scalar(
         select(SecurityPolicy).where(SecurityPolicy.project_id == project_id)
@@ -152,7 +164,6 @@ def create_project_run(
         db.flush()
 
     now = utc_now()
-    run_number = _next_run_number(db, project_id)
 
     has_evidence_submission = (
         payload.evidence_complete
@@ -160,89 +171,111 @@ def create_project_run(
         or payload.status in {"passed", "failed"}
     )
 
-    run = PipelineRun(
-        project_id=project_id,
-        run_number=run_number,
-        trigger_event=payload.trigger_event.strip(),
-        branch=payload.branch.strip(),
-        commit_sha=payload.commit_sha.strip(),
-        actor=payload.actor.strip(),
-        trust_level=payload.trust_level,
-        status=payload.status or "queued",
-        tests_status=payload.tests_status,
-        lint_status=payload.lint_status,
-        coverage_percent=payload.coverage_percent,
-        evidence_complete=payload.evidence_complete,
-        raw_result=payload.raw_result,
-    )
-    db.add(run)
-    db.flush()
+    run: PipelineRun | None = None
+    with _RUN_NUMBER_LOCK:
+        for _attempt in range(5):
+            run_number = _next_run_number(db, project_id)
+            candidate = PipelineRun(
+                project_id=project_id,
+                run_number=run_number,
+                trigger_event=payload.trigger_event.strip(),
+                branch=payload.branch.strip(),
+                commit_sha=payload.commit_sha.strip(),
+                actor=payload.actor.strip(),
+                trust_level=payload.trust_level,
+                status=payload.status or "queued",
+                tests_status=payload.tests_status,
+                lint_status=payload.lint_status,
+                coverage_percent=payload.coverage_percent,
+                evidence_complete=payload.evidence_complete,
+                raw_result=payload.raw_result,
+            )
+            try:
+                with db.begin_nested():
+                    db.add(candidate)
+                    db.flush()
+                run = candidate
+                break
+            except IntegrityError:
+                continue
 
-    waived_fps = _active_waived_fingerprints(db, project_id, now)
-    open_findings: list[SecurityFinding] = []
-    for item in payload.findings:
-        fp = compute_finding_fingerprint(item)
-        finding_status = "waived" if fp in waived_fps else "open"
-        finding = SecurityFinding(
-            project_id=project_id,
-            run_id=run.id,
-            fingerprint=fp,
-            category=item.category,
-            scanner=item.scanner,
-            advisory_id=item.advisory_id.strip().upper(),
-            aliases=item.aliases,
-            package_name=item.package_name,
-            installed_version=item.installed_version,
-            fixed_version=item.fixed_version,
-            fix_available=item.fix_available,
-            file_path=item.file_path,
-            line_number=item.line_number,
-            severity=item.severity,
-            cvss_score=item.cvss_score,
-            title=item.title,
-            url=item.url,
-            action=item.action,
-            status=finding_status,
-        )
-        db.add(finding)
-        if finding_status == "open":
-            open_findings.append(finding)
+        if run is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Concurrent run creation conflict; please retry.",
+            )
 
-    if has_evidence_submission:
-        gate_passed, security_status, score, reasons = _evaluate_project_policy(
-            policy=policy,
-            open_findings=open_findings,
-            tests_status=payload.tests_status,
-            lint_status=payload.lint_status,
-            coverage_percent=payload.coverage_percent,
-            evidence_complete=payload.evidence_complete,
-        )
-        run.gate_passed = gate_passed
-        run.security_status = security_status
-        run.security_score = score
-        run.gate_reasons = reasons
-        run.status = "passed" if gate_passed else "failed"
-        run.tests_status = normalize_stage_status(payload.tests_status)
-        run.lint_status = normalize_stage_status(payload.lint_status)
-        run.started_at = run.started_at or now
-        run.finished_at = now
+        waived_fps = _active_waived_fingerprints(db, project_id, now)
+        open_findings: list[SecurityFinding] = []
+        for item in payload.findings:
+            fp = compute_finding_fingerprint(item)
+            # Secrets are never waived automatically under zero-tolerance default policy.
+            finding_status = (
+                "waived"
+                if fp in waived_fps and item.category != "secrets"
+                else "open"
+            )
+            finding = SecurityFinding(
+                project_id=project_id,
+                run_id=run.id,
+                fingerprint=fp,
+                category=item.category,
+                scanner=item.scanner,
+                advisory_id=item.advisory_id.strip().upper(),
+                aliases=item.aliases,
+                package_name=item.package_name,
+                installed_version=item.installed_version,
+                fixed_version=item.fixed_version,
+                fix_available=item.fix_available,
+                file_path=item.file_path,
+                line_number=item.line_number,
+                severity=item.severity,
+                cvss_score=item.cvss_score,
+                title=item.title,
+                url=item.url,
+                action=item.action,
+                status=finding_status,
+            )
+            db.add(finding)
+            if finding_status == "open":
+                open_findings.append(finding)
 
-    db.add(
-        AuditLog(
-            organization_id=project.organization_id,
-            project_id=project.id,
-            actor=run.actor,
-            action="run.created",
-            resource_type="pipeline_run",
-            resource_id=str(run.id),
-            details={
-                "run_number": run.run_number,
-                "status": run.status,
-                "gate_passed": run.gate_passed,
-            },
+        if has_evidence_submission:
+            gate_passed, security_status, score, reasons = _evaluate_project_policy(
+                policy=policy,
+                open_findings=open_findings,
+                tests_status=payload.tests_status,
+                lint_status=payload.lint_status,
+                coverage_percent=payload.coverage_percent,
+                evidence_complete=payload.evidence_complete,
+            )
+            run.gate_passed = gate_passed
+            run.security_status = security_status
+            run.security_score = score
+            run.gate_reasons = reasons
+            run.status = "passed" if gate_passed else "failed"
+            run.tests_status = normalize_stage_status(payload.tests_status)
+            run.lint_status = normalize_stage_status(payload.lint_status)
+            run.started_at = run.started_at or now
+            run.finished_at = now
+            METRICS.record_gate_decision(gate_passed)
+
+        db.add(
+            AuditLog(
+                organization_id=project.organization_id,
+                project_id=project.id,
+                actor=run.actor,
+                action="run.created",
+                resource_type="pipeline_run",
+                resource_id=str(run.id),
+                details={
+                    "run_number": run.run_number,
+                    "status": run.status,
+                    "gate_passed": run.gate_passed,
+                },
+            )
         )
-    )
-    db.commit()
+        db.commit()
     db.refresh(run)
     return run
 
@@ -257,10 +290,10 @@ def list_project_runs(
     branch: str | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[PipelineRunRead]:
-    if db.get(Project, project_id) is None:
-        raise HTTPException(status_code=404, detail="Project not found.")
+    require_project_role(db, principal, project_id, min_role="viewer")
 
     filters = [PipelineRun.project_id == project_id]
     if run_status:
@@ -291,45 +324,36 @@ def list_project_runs(
 @router.get("/runs/{run_id}", response_model=PipelineRunRead)
 def get_run(
     run_id: uuid.UUID,
+    principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> PipelineRun:
     run = db.get(PipelineRun, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="Pipeline run not found.")
+    require_project_role(db, principal, run.project_id, min_role="viewer")
     return run
 
 
 @router.post("/runs/{run_id}/cancel", response_model=PipelineRunRead)
 def cancel_run(
     run_id: uuid.UUID,
+    principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> PipelineRun:
     run = db.get(PipelineRun, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="Pipeline run not found.")
-    if run.status in TERMINAL_RUN_STATUSES:
+    require_project_role(db, principal, run.project_id, min_role="developer")
+    try:
+        return PipelineOrchestrator.cancel_run_and_jobs(
+            db=db, run_id=run_id, actor=principal.email
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"Cannot cancel run in terminal state '{run.status}'.",
-        )
-
-    run.status = "cancelled"
-    run.finished_at = datetime.now(timezone.utc)
-    project = db.get(Project, run.project_id)
-    db.add(
-        AuditLog(
-            organization_id=project.organization_id if project else None,
-            project_id=run.project_id,
-            actor="api",
-            action="run.cancelled",
-            resource_type="pipeline_run",
-            resource_id=str(run.id),
-            details={"run_number": run.run_number},
-        )
-    )
-    db.commit()
-    db.refresh(run)
-    return run
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
 
 
 @router.post(
@@ -339,13 +363,15 @@ def cancel_run(
 )
 def retry_run(
     run_id: uuid.UUID,
+    principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> PipelineRun:
     original = db.get(PipelineRun, run_id)
     if original is None:
         raise HTTPException(status_code=404, detail="Pipeline run not found.")
-
-    project = db.get(Project, original.project_id)
+    project, _ = require_project_role(
+        db, principal, original.project_id, min_role="developer"
+    )
     new_run = PipelineRun(
         project_id=original.project_id,
         pipeline_config_id=original.pipeline_config_id,

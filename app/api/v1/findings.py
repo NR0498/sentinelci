@@ -5,8 +5,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.auth.dependencies import get_current_principal
+from app.auth.rbac import require_project_role
+from app.auth.security import Principal
 from app.db.base import utc_now
-from app.db.models import AuditLog, FindingWaiver, Project, SecurityFinding
+from app.db.models import AuditLog, FindingWaiver, SecurityFinding
 from app.db.session import get_db
 from app.schemas.domain import (
     FindingRead,
@@ -33,10 +36,10 @@ def list_project_findings(
     run_id: uuid.UUID | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[FindingRead]:
-    if db.get(Project, project_id) is None:
-        raise HTTPException(status_code=404, detail="Project not found.")
+    require_project_role(db, principal, project_id, min_role="viewer")
 
     filters = [SecurityFinding.project_id == project_id]
     if severity:
@@ -76,11 +79,13 @@ def list_project_findings(
 @router.get("/findings/{finding_id}", response_model=FindingRead)
 def get_finding(
     finding_id: uuid.UUID,
+    principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> SecurityFinding:
     finding = db.get(SecurityFinding, finding_id)
     if finding is None:
         raise HTTPException(status_code=404, detail="Security finding not found.")
+    require_project_role(db, principal, finding.project_id, min_role="viewer")
     return finding
 
 
@@ -92,11 +97,15 @@ def get_finding(
 def create_finding_waiver(
     finding_id: uuid.UUID,
     payload: WaiverCreate,
+    principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> FindingWaiver:
     finding = db.get(SecurityFinding, finding_id)
     if finding is None:
         raise HTTPException(status_code=404, detail="Security finding not found.")
+    project, _ = require_project_role(
+        db, principal, finding.project_id, min_role="maintainer"
+    )
 
     now = utc_now()
     expires_at = payload.expires_at
@@ -120,7 +129,7 @@ def create_finding_waiver(
         project_id=finding.project_id,
         finding_id=finding.id,
         fingerprint=finding.fingerprint,
-        approved_by=payload.approved_by.strip(),
+        approved_by=principal.email,
         reason=payload.reason.strip(),
         expires_at=expires_at,
     )
@@ -128,12 +137,11 @@ def create_finding_waiver(
     db.add(waiver)
     db.flush()
 
-    project = db.get(Project, finding.project_id)
     db.add(
         AuditLog(
-            organization_id=project.organization_id if project else None,
+            organization_id=project.organization_id,
             project_id=finding.project_id,
-            actor=waiver.approved_by,
+            actor=principal.email,
             action="finding.waived",
             resource_type="finding_waiver",
             resource_id=str(waiver.id),
@@ -160,10 +168,10 @@ def list_project_waivers(
     active_only: bool = Query(default=False),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[WaiverRead]:
-    if db.get(Project, project_id) is None:
-        raise HTTPException(status_code=404, detail="Project not found.")
+    require_project_role(db, principal, project_id, min_role="viewer")
 
     filters = [FindingWaiver.project_id == project_id]
     if active_only:
@@ -191,3 +199,37 @@ def list_project_waivers(
         limit=limit,
         offset=offset,
     )
+
+
+@router.post("/waivers/{waiver_id}/revoke", response_model=WaiverRead)
+def revoke_waiver(
+    waiver_id: uuid.UUID,
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> FindingWaiver:
+    waiver = db.get(FindingWaiver, waiver_id)
+    if waiver is None:
+        raise HTTPException(status_code=404, detail="Waiver not found.")
+    project, _ = require_project_role(
+        db, principal, waiver.project_id, min_role="maintainer"
+    )
+    if waiver.revoked_at is None:
+        waiver.revoked_at = utc_now()
+        if waiver.finding_id is not None:
+            finding = db.get(SecurityFinding, waiver.finding_id)
+            if finding is not None and finding.status == "waived":
+                finding.status = "open"
+        db.add(
+            AuditLog(
+                organization_id=project.organization_id,
+                project_id=project.id,
+                actor=principal.email,
+                action="finding.waiver_revoked",
+                resource_type="finding_waiver",
+                resource_id=str(waiver.id),
+                details={"fingerprint": waiver.fingerprint},
+            )
+        )
+        db.commit()
+        db.refresh(waiver)
+    return waiver

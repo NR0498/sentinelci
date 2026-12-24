@@ -1,0 +1,39 @@
+services:
+  - type: web
+    name: sentinelci-control-plane
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: starter
+    healthCheckPath: /readyz
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: STORAGE_BACKEND
+        value: local
+      - key: LOCAL_STORAGE_DIR
+        value: /tmp/sentinelci-storage
+      - key: SENTINELCI_AUTO_SEED_DEMO
+        value: "true"
+      - key: ALLOWED_ORIGINS
+        value: https://dashboard-sooty-six-33.vercel.app
+      - key: SENTINELCI_JWT_SECRET
+        generateValue: true
+      - key: SENTINELCI_KMS_MASTER_KEY
+        generateValue: true
+      - key: SENTINELCI_KMS_KEY_ID
+        value: kms-v1
+      - key: SENTINELCI_WORKER_TOKEN
+        generateValue: true
+      - key: SENTINELCI_METRICS_TOKEN
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: sentinelci-postgres
+          property: connectionString
+
+databases:
+  - name: sentinelci-postgres
+    plan: free
+    databaseName: sentinelci
+    user: sentinelci

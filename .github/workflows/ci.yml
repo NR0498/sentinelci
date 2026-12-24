@@ -105,14 +105,15 @@ jobs:
             python -m pip install -r requirements/vulnerable.txt
           fi
 
-      - name: Stage 5 - Lint Application
+      - name: Stage 5 - Lint Application And Dashboard JS
         id: lint
-        run: >-
-          python -m flake8 --jobs=1 app sentinelci_core alembic report.py
-          scripts/verify_localstack.py scripts/build_pipeline_result.py
-          scripts/discord_notify.py
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/dev.py lint
+          python scripts/dev.py js-check
 
-      - name: Stage 6 - Verify Alembic Migrations And Run Test Suite With Coverage
+      - name: Stage 6 - Verify Alembic Migrations And Run Full Test Suite (>=85% Coverage)
         id: tests
         shell: bash
         run: |
@@ -121,7 +122,7 @@ jobs:
           DATABASE_URL="sqlite:///./ci-migration-check.db" alembic downgrade base
           DATABASE_URL="sqlite:///./ci-migration-check.db" alembic upgrade head
           rm -f ci-migration-check.db
-          python -m pytest --cov=app --cov=sentinelci_core --cov-report=term-missing --cov-report=xml app
+          python -m pytest --cov=app --cov=sentinelci_core --cov=worker --cov-report=term-missing --cov-report=xml --cov-fail-under=85 app tests/unit tests/integration tests/security tests/load
 
       - name: Stage 7 - Audit Python Dependencies
         shell: bash
@@ -196,7 +197,7 @@ jobs:
             --output final-report.txt \
             --label "${REPORT_LABEL}"
 
-      - name: Stage 12 - Build Trusted Pipeline Result, Table & SARIF
+      - name: Stage 12 - Build Trusted Pipeline Result, Table, SARIF & SBOM
         id: trusted-result
         if: always()
         shell: bash
@@ -209,10 +210,13 @@ jobs:
             --trivy trivy-report.json \
             --pip-audit pip-audit-report.json \
             --coverage coverage.xml \
+            --requirements "${REQUIREMENTS_FILE}" \
             --output sentinelci-result.json \
             --summary sentinelci-summary.md \
             --sarif trivy-results.sarif \
-            --table trivy-report.txt
+            --table trivy-report.txt \
+            --sbom sbom-cyclonedx.json \
+            --checksums SHA256SUMS.txt
           echo "===== Normalized Findings Table ====="
           cat trivy-report.txt
           cat sentinelci-summary.md >> "$GITHUB_STEP_SUMMARY"
@@ -256,6 +260,8 @@ jobs:
             trivy-results.sarif
             sentinelci-result.json
             sentinelci-summary.md
+            sbom-cyclonedx.json
+            SHA256SUMS.txt
 
       - name: Stage 17 - Enforce Fail-Closed Security Gate
         if: always()

@@ -1,0 +1,28 @@
+global:
+  environment: production
+
+api:
+  replicas: 3
+  existingSecretName: sentinelci-prod-api-secrets
+  allowedOrigins: "https://sentinelci.example.com"
+  autoscaling:
+    minReplicas: 3
+    maxReplicas: 12
+  podDisruptionBudget:
+    minAvailable: 2
+
+worker:
+  replicas: 3
+  runtimeClassName: gvisor
+  existingSecretName: sentinelci-prod-worker-secrets
+  autoscaling:
+    minReplicas: 3
+    maxReplicas: 25
+  trivyDbCache:
+    enabled: true
+    existingClaim: sentinelci-prod-trivy-db-ro
+
+ingress:
+  enabled: true
+  host: sentinelci.example.com
+  tlsSecretName: sentinelci-prod-tls

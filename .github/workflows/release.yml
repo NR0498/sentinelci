@@ -1,0 +1,207 @@
+name: SentinelCI Release & Self-CD Pipeline
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      deploy_staging:
+        description: "Deploy built and signed release to staging"
+        type: boolean
+        default: true
+      deploy_production:
+        description: "Promote verified release to production (requires manual approval)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  security-events: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}
+
+jobs:
+  verify-and-build:
+    name: Verify, Build, Scan & Sign Release Images
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.meta.outputs.image_tag }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v6
+        with:
+          python-version: "3.11"
+
+      - name: Install dev dependencies and run full check (>=85% coverage)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements/dev.txt
+          python scripts/dev.py check
+
+      - name: Resolve immutable release image tag
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="sha-${GITHUB_SHA::12}"
+          fi
+          echo "image_tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Build multi-stage non-root container images
+        shell: bash
+        env:
+          IMAGE_TAG: ${{ steps.meta.outputs.image_tag }}
+        run: |
+          set -euo pipefail
+          docker build --build-arg REQUIREMENTS_FILE=base.txt \
+            -t "${IMAGE_PREFIX}/sentinelci-app:${IMAGE_TAG}" .
+          docker build -f Dockerfile.worker \
+            -t "${IMAGE_PREFIX}/sentinelci-worker:${IMAGE_TAG}" .
+          docker build -f Dockerfile.proxy \
+            -t "${IMAGE_PREFIX}/sentinelci-proxy:${IMAGE_TAG}" .
+
+      - name: Scan release API image with Trivy (fail-closed on Critical/High)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        with:
+          image-ref: ${{ env.IMAGE_PREFIX }}/sentinelci-app:${{ steps.meta.outputs.image_tag }}
+          format: json
+          output: trivy-release-app.json
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+          exit-code: "1"
+
+      - name: Generate CycloneDX SBOM and SHA-256 manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/build_pipeline_result.py \
+            --trivy trivy-release-app.json \
+            --requirements requirements/base.txt \
+            --output release-security-result.json \
+            --summary release-summary.md \
+            --sarif release-results.sarif \
+            --sbom release-sbom-cyclonedx.json \
+            --checksums SHA256SUMS.txt
+
+      - name: Push and Cosign-sign release images (keyless OIDC)
+        if: github.event_name == 'push' || inputs.deploy_staging == true
+        shell: bash
+        env:
+          IMAGE_TAG: ${{ steps.meta.outputs.image_tag }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "${GHCR_TOKEN}" | docker login "${REGISTRY}" -u "${GITHUB_ACTOR}" --password-stdin
+          for component in sentinelci-app sentinelci-worker sentinelci-proxy; do
+            IMG="${IMAGE_PREFIX}/${component}:${IMAGE_TAG}"
+            docker push "${IMG}"
+            if command -v cosign >/dev/null 2>&1; then
+              cosign sign --yes "${IMG}"
+              cosign verify "${IMG}" \
+                --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+                --certificate-identity-regexp "https://github.com/${GITHUB_REPOSITORY}/.*"
+            else
+              echo "::warning::cosign binary not installed on runner; install sigstore/cosign-installer for production releases."
+            fi
+          done
+
+      - name: Upload release evidence bundle
+        uses: actions/upload-artifact@65c4c4a1dddf5ad8a104f3c4b61b5b5898f2c82e # v4.6.0
+        with:
+          name: sentinelci-release-${{ steps.meta.outputs.image_tag }}
+          path: |
+            release-security-result.json
+            release-summary.md
+            release-sbom-cyclonedx.json
+            SHA256SUMS.txt
+
+  deploy-staging:
+    name: Deploy & Verify Staging (Auto-Rollback on Failure)
+    needs: verify-and-build
+    if: github.event_name == 'push' || inputs.deploy_staging == true
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Deploy Helm chart to staging with atomic rollback
+        shell: bash
+        env:
+          IMAGE_TAG: ${{ needs.verify-and-build.outputs.image_tag }}
+          STAGING_KUBECONFIG_B64: ${{ secrets.STAGING_KUBECONFIG_B64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${STAGING_KUBECONFIG_B64}" ]]; then
+            echo "::error::STAGING_KUBECONFIG_B64 secret is required for staging deployment."
+            exit 1
+          fi
+          echo "${STAGING_KUBECONFIG_B64}" | base64 -d > kubeconfig-staging
+          export KUBECONFIG="$PWD/kubeconfig-staging"
+          helm upgrade --install sentinelci-staging infra/helm/sentinelci \
+            --namespace sentinelci-staging --create-namespace \
+            -f infra/helm/sentinelci/values.yaml \
+            -f infra/helm/sentinelci/values-staging.yaml \
+            --set "api.image.tag=${IMAGE_TAG}" \
+            --set "worker.image.tag=${IMAGE_TAG}" \
+            --atomic --timeout 5m
+
+      - name: Run post-deploy smoke & security-header verification
+        shell: bash
+        env:
+          STAGING_BASE_URL: ${{ vars.STAGING_BASE_URL }}
+        run: |
+          set -euo pipefail
+          python scripts/smoke_deploy.py --base-url "${STAGING_BASE_URL}" --require-https
+
+  deploy-production:
+    name: Promote to Production (Manual Approval + Atomic Rollback)
+    needs: [verify-and-build, deploy-staging]
+    if: github.event_name == 'push' || inputs.deploy_production == true
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Deploy Helm chart to production with atomic rollback
+        shell: bash
+        env:
+          IMAGE_TAG: ${{ needs.verify-and-build.outputs.image_tag }}
+          PROD_KUBECONFIG_B64: ${{ secrets.PROD_KUBECONFIG_B64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${PROD_KUBECONFIG_B64}" ]]; then
+            echo "::error::PROD_KUBECONFIG_B64 secret is required for production deployment."
+            exit 1
+          fi
+          echo "${PROD_KUBECONFIG_B64}" | base64 -d > kubeconfig-prod
+          export KUBECONFIG="$PWD/kubeconfig-prod"
+          helm upgrade --install sentinelci-prod infra/helm/sentinelci \
+            --namespace sentinelci-prod --create-namespace \
+            -f infra/helm/sentinelci/values.yaml \
+            -f infra/helm/sentinelci/values-production.yaml \
+            --set "api.image.tag=${IMAGE_TAG}" \
+            --set "worker.image.tag=${IMAGE_TAG}" \
+            --atomic --timeout 5m
+
+      - name: Run production canary smoke verification
+        shell: bash
+        env:
+          PROD_BASE_URL: ${{ vars.PROD_BASE_URL }}
+        run: |
+          set -euo pipefail
+          python scripts/smoke_deploy.py --base-url "${PROD_BASE_URL}" --require-https

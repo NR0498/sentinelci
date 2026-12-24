@@ -35,8 +35,11 @@ RUN apt-get update && \
 
 COPY --from=builder /opt/venv /opt/venv
 COPY sentinelci_core/ /workspace/sentinelci_core/
+COPY worker/ /workspace/worker/
+COPY schemas/ /workspace/schemas/
 COPY alembic.ini /workspace/alembic.ini
 COPY alembic/ /workspace/alembic/
+COPY scripts/seed_demo.py /workspace/scripts/seed_demo.py
 COPY app/ /workspace/app/
 
 # Strip any test or requirements files that may bypass build context filters.

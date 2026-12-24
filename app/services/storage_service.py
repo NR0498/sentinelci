@@ -5,6 +5,7 @@ import os
 import uuid
 from datetime import datetime, timezone
 from io import BytesIO
+from pathlib import Path
 from typing import Any, BinaryIO
 
 import boto3
@@ -40,6 +41,10 @@ class StorageService:
             "APP_ENV", os.getenv("SENTINELCI_ENV", "local")
         ).strip().lower()
         is_local = self.env == "local"
+        self.backend = os.getenv("STORAGE_BACKEND", "s3").strip().lower()
+        self.local_root = Path(
+            os.getenv("LOCAL_STORAGE_DIR", "./sentinelci-storage")
+        ).resolve()
 
         self.endpoint_url = (
             os.getenv("AWS_ENDPOINT_URL", "http://localhost:4566" if is_local else "").strip()
@@ -47,7 +52,10 @@ class StorageService:
         )
         self.region = os.getenv("AWS_DEFAULT_REGION", "us-east-1").strip()
         self.bucket = os.getenv(
-            "S3_BUCKET", "sentinelci-artifacts" if is_local else ""
+            "S3_BUCKET",
+            "local-disk"
+            if self.backend == "local"
+            else ("sentinelci-artifacts" if is_local else ""),
         ).strip()
         self.topic_arn = os.getenv(
             "SNS_TOPIC_ARN",
@@ -77,7 +85,7 @@ class StorageService:
             "AWS_SECRET_ACCESS_KEY", "test" if is_local else ""
         ).strip() or None
 
-        if not is_local:
+        if not is_local and self.backend != "local":
             self._validate_production_config()
 
         self._client_config = Config(
@@ -115,7 +123,26 @@ class StorageService:
             self._clients[service_name] = client
         return client
 
+    def _local_path(self, object_key: str) -> Path:
+        target = (self.local_root / object_key.lstrip("/")).resolve()
+        if self.local_root not in target.parents and target != self.local_root:
+            raise AwsServiceError("Invalid artifact object key path.")
+        return target
+
+    def read_local_object(self, object_key: str) -> bytes:
+        path = self._local_path(object_key)
+        if not path.is_file():
+            raise AwsServiceError("Stored artifact object not found.")
+        return path.read_bytes()
+
     def status(self, expose_details: bool = False) -> dict[str, Any]:
+        if self.backend == "local":
+            self.local_root.mkdir(parents=True, exist_ok=True)
+            return {
+                "connected": True,
+                "bucket": self.bucket,
+                "backend": "local",
+            }
         try:
             self._client("s3").head_bucket(Bucket=self.bucket)
             topic_arn = self.topic_arn
@@ -207,39 +234,49 @@ class StorageService:
             },
         }
 
-        try:
-            self._client("s3").upload_fileobj(
-                BytesIO(content),
-                self.bucket,
-                object_key,
-                ExtraArgs={
-                    "ContentType": normalized_content_type,
-                    "Metadata": metadata,
-                },
-            )
-            message = {
-                "event": "artifact.uploaded",
-                "bucket": self.bucket,
-                "key": object_key,
-                "filename": safe_name,
-                "content_type": normalized_content_type,
-                "size_bytes": size_bytes,
-                "sha256": sha256_hex,
-                "uploaded_at": uploaded_at,
-                "analysis": analysis,
-            }
-            message_id: str | None = None
-            if self.topic_arn:
-                publish = self._client("sns").publish(
-                    TopicArn=self.topic_arn,
-                    Subject="SentinelCI artifact uploaded",
-                    Message=json.dumps(message),
-                )
-                message_id = publish["MessageId"]
-        except (BotoCoreError, ClientError, OSError) as exc:
-            raise AwsServiceError(str(exc)) from exc
+        message = {
+            "event": "artifact.uploaded",
+            "bucket": self.bucket,
+            "key": object_key,
+            "filename": safe_name,
+            "content_type": normalized_content_type,
+            "size_bytes": size_bytes,
+            "sha256": sha256_hex,
+            "uploaded_at": uploaded_at,
+            "analysis": analysis,
+        }
+        message_id: str | None = None
 
-        s3_uri = f"s3://{self.bucket}/{object_key}"
+        if self.backend == "local":
+            try:
+                dest = self._local_path(object_key)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(content)
+            except OSError as exc:
+                raise AwsServiceError(str(exc)) from exc
+            s3_uri = f"local://{self.bucket}/{object_key}"
+        else:
+            try:
+                self._client("s3").upload_fileobj(
+                    BytesIO(content),
+                    self.bucket,
+                    object_key,
+                    ExtraArgs={
+                        "ContentType": normalized_content_type,
+                        "Metadata": metadata,
+                    },
+                )
+                if self.topic_arn:
+                    publish = self._client("sns").publish(
+                        TopicArn=self.topic_arn,
+                        Subject="SentinelCI artifact uploaded",
+                        Message=json.dumps(message),
+                    )
+                    message_id = publish["MessageId"]
+            except (BotoCoreError, ClientError, OSError) as exc:
+                raise AwsServiceError(str(exc)) from exc
+            s3_uri = f"s3://{self.bucket}/{object_key}"
+
         result: dict[str, Any] = {
             **message,
             "message_id": message_id,

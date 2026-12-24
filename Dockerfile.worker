@@ -1,0 +1,35 @@
+FROM python:3.11-slim AS builder
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /build
+COPY requirements/base.txt /build/requirements/base.txt
+RUN python -m venv /opt/venv && \
+    /opt/venv/bin/python -m pip install --upgrade pip setuptools wheel && \
+    /opt/venv/bin/python -m pip install -r /build/requirements/base.txt
+
+FROM python:3.11-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PATH="/opt/venv/bin:$PATH"
+
+WORKDIR /workspace
+
+RUN apt-get update && \
+    apt-get upgrade -y --no-install-recommends && \
+    rm -rf /var/lib/apt/lists/* && \
+    useradd --create-home --uid 10001 workeruser
+
+COPY --from=builder /opt/venv /opt/venv
+COPY sentinelci_core/ /workspace/sentinelci_core/
+COPY worker/ /workspace/worker/
+COPY infra/sandbox/ /workspace/infra/sandbox/
+
+RUN chown -R workeruser:workeruser /workspace
+
+USER workeruser
+
+CMD ["python", "-m", "worker.agent"]

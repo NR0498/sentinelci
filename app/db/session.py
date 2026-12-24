@@ -17,6 +17,10 @@ def resolve_database_url() -> str:
     env = os.getenv("APP_ENV", os.getenv("SENTINELCI_ENV", "local")).strip().lower()
     url = os.getenv("DATABASE_URL", "").strip()
     if url:
+        if url.startswith("postgres://"):
+            return "postgresql+psycopg://" + url[len("postgres://"):]
+        if url.startswith("postgresql://"):
+            return "postgresql+psycopg://" + url[len("postgresql://"):]
         return url
     if env != "local":
         raise RuntimeError(

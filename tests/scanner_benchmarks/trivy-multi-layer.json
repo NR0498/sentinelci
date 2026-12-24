@@ -1,0 +1,62 @@
+{
+  "SchemaVersion": 2,
+  "ArtifactName": "benchmark-app:v1",
+  "Results": [
+    {
+      "Target": "debian 12.6",
+      "Class": "os-pkgs",
+      "Type": "debian",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2024-5535",
+          "PkgName": "openssl",
+          "InstalledVersion": "3.0.11-1~deb12u2",
+          "FixedVersion": "3.0.13-1~deb12u1",
+          "Severity": "HIGH",
+          "Title": "OpenSSL SSL_select_next_proto buffer overread",
+          "CweIDs": ["CWE-125"],
+          "CVSS": { "nvd": { "V3Score": 7.5 } }
+        }
+      ]
+    },
+    {
+      "Target": "requirements/vulnerable.txt",
+      "Class": "lang-pkgs",
+      "Type": "pip",
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2021-33503",
+          "PkgName": "urllib3",
+          "InstalledVersion": "1.26.4",
+          "FixedVersion": "1.26.5",
+          "Severity": "HIGH",
+          "Title": "urllib3 catastrophic backtracking denial of service",
+          "CVSS": { "nvd": { "V3Score": 7.5 } }
+        }
+      ]
+    },
+    {
+      "Target": "Dockerfile",
+      "Class": "config",
+      "Type": "dockerfile",
+      "Misconfigurations": [
+        {
+          "ID": "DS002",
+          "Title": "Image user should not be 'root'",
+          "Severity": "HIGH",
+          "Status": "FAIL",
+          "Resolution": "Add 'USER nonroot' to Dockerfile.",
+          "PrimaryURL": "https://avd.aquasec.com/misconfig/ds002",
+          "CauseMetadata": { "StartLine": 1 }
+        },
+        {
+          "ID": "DS026",
+          "Title": "No HEALTHCHECK defined",
+          "Severity": "LOW",
+          "Status": "PASS",
+          "Resolution": "Add HEALTHCHECK instruction."
+        }
+      ]
+    }
+  ]
+}

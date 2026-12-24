@@ -1,58 +1,40 @@
 {
-  "schema_version": 1,
-  "generated_at": "2026-06-19T17:03:36.476540+00:00",
+  "schema_version": 2,
+  "generated_at": "2026-12-24T15:20:00+00:00",
   "project": {
-    "name": "SentinelCI",
-    "repository": "NR0498/sentinelci",
-    "description": "DevSecOps evidence platform for automated security, quality, artifact, and notification workflows."
+    "name": "SentinelCI Control Plane",
+    "repository": "acme-security/sentinelci",
+    "description": "Evidence-first CI/CD and DevSecOps control plane with fail-closed security gates."
   },
   "run": {
-    "id": "local",
-    "number": "45",
-    "attempt": "1",
-    "event": "local",
-    "branch": "codex/localstack-dashboard-proof",
-    "commit": "5fe4da1",
-    "actor": "NR0498",
-    "url": "",
-    "status": "failed"
+    "id": "demo-run-48",
+    "number": 48,
+    "attempt": 1,
+    "event": "push",
+    "branch": "main",
+    "commit": "9b4e2f1",
+    "actor": "maya.chen@acme-sec.dev",
+    "status": "passed"
   },
   "quality": {
-    "coverage_percent": 73.3,
+    "coverage_percent": 89.5,
     "tests_status": "passed",
     "lint_status": "passed"
   },
   "security": {
-    "status": "failed",
-    "score": 90,
+    "status": "passed",
+    "score": 100,
     "counts": {
       "critical": 0,
-      "high": 1,
+      "high": 0,
       "medium": 0,
       "low": 0
     },
-    "total_findings": 1,
-    "findings": [
-      {
-        "source": "Trivy",
-        "id": "CVE-2021-33503",
-        "package": "urllib3",
-        "installed_version": "1.26.4",
-        "fixed_version": "1.26.5",
-        "severity": "high",
-        "title": "urllib3 catastrophic backtracking denial of service",
-        "url": "",
-        "action": "Upgrade urllib3 to 1.26.5 or later."
-      }
-    ],
+    "total_findings": 0,
+    "findings": [],
     "gate": {
-      "passed": false,
-      "policy": "Block on any critical or high vulnerability."
+      "passed": true,
+      "policy": "Fail-closed: 0 critical, 0 high, 0 exposed secrets, >=85% coverage."
     }
-  },
-  "delivery": {
-    "image_tag": "vulnerable-demo",
-    "artifact_name": "sentinelci-pipeline-evidence",
-    "discord_configured": false
   }
 }

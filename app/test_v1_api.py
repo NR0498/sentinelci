@@ -34,6 +34,9 @@ EXPECTED_TABLES = {
     "secrets",
     "webhook_deliveries",
     "audit_logs",
+    "cache_entries",
+    "api_tokens",
+    "notification_channels",
 }
 
 
@@ -45,6 +48,12 @@ def api_client(tmp_path: Path, monkeypatch):
     reset_db_engine(db_url)
     init_db()
     with TestClient(app) as client:
+        reg = client.post(
+            "/api/v1/auth/register",
+            json={"email": "owner@acme.test", "display_name": "Owner User"},
+        )
+        assert reg.status_code == 201
+        client.headers["Authorization"] = f"Bearer {reg.json()['access_token']}"
         yield client
     reset_db_engine("sqlite:///:memory:")
 

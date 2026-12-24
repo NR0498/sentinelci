@@ -1,0 +1,517 @@
+{
+  "organizations": [
+    {
+      "id": "demo-org-acme",
+      "name": "Acme Platform Security",
+      "slug": "acme-security"
+    }
+  ],
+  "projects": [
+    {
+      "id": "demo-proj-sentinelci",
+      "organization_id": "demo-org-acme",
+      "name": "SentinelCI Control Plane",
+      "slug": "sentinelci-api",
+      "repository_full_name": "acme-security/sentinelci",
+      "default_branch": "main",
+      "policy": {
+        "max_critical": 0,
+        "max_high": 0,
+        "max_medium": 5,
+        "max_low": 20,
+        "min_coverage_percent": 85.0,
+        "block_on_unknown": true,
+        "block_on_unfixed": false,
+        "mandatory_scanners": ["semgrep", "gitleaks", "trivy", "pip-audit"]
+      },
+      "pipeline_configs": [
+        {
+          "id": "cfg-v4",
+          "version": 4,
+          "is_active": true,
+          "raw_yaml": "version: 1\njobs:\n  verify:\n    name: Lint & Unit Suite\n    image: python:3.11-slim\n    steps:\n      - name: Flake8 & JS Syntax\n        run: python scripts/dev.py lint\n      - name: Pytest >=85% Coverage\n        run: python scripts/dev.py test\n  security:\n    name: 5-Layer DevSecOps Scan\n    image: aquasec/trivy:0.59\n    needs: [verify]\n    steps:\n      - name: Semgrep SAST + Gitleaks\n        run: sentinelci scan --sast --secrets\n      - name: Trivy OS + IaC + CycloneDX SBOM\n        run: sentinelci scan --container --iac --sbom\n  deploy:\n    name: Deploy Production\n    image: alpine/helm:3.16\n    needs: [security]\n    environment: production\n    steps:\n      - name: Helm Atomic Rollout\n        run: helm upgrade --install sentinelci-prod infra/helm/sentinelci --atomic"
+        }
+      ],
+      "trends": [
+        { "run_number": 43, "score": 76, "coverage": 81.2, "status": "failed" },
+        { "run_number": 44, "score": 88, "coverage": 84.0, "status": "failed" },
+        { "run_number": 45, "score": 96, "coverage": 86.4, "status": "passed" },
+        { "run_number": 46, "score": 98, "coverage": 87.9, "status": "passed" },
+        { "run_number": 47, "score": 100, "coverage": 88.8, "status": "passed" },
+        { "run_number": 48, "score": 100, "coverage": 89.5, "status": "passed" }
+      ],
+      "runs": [
+        {
+          "id": "demo-run-48",
+          "run_number": 48,
+          "branch": "main",
+          "commit_sha": "9b4e2f1a7c3d",
+          "actor": "maya.chen@acme-sec.dev",
+          "trigger_event": "push",
+          "trust_level": "trusted",
+          "status": "passed",
+          "security_status": "passed",
+          "security_score": 100,
+          "coverage_percent": 89.5,
+          "gate_passed": true,
+          "gate_reasons": [],
+          "evidence_complete": true,
+          "created_at": "2026-12-24T15:18:00Z"
+        },
+        {
+          "id": "demo-run-47",
+          "run_number": 47,
+          "branch": "feat/gvisor-sandbox",
+          "commit_sha": "3d8c104e9a21",
+          "actor": "dev.patel@acme-sec.dev",
+          "trigger_event": "pull_request",
+          "trust_level": "trusted",
+          "status": "passed",
+          "security_status": "passed",
+          "security_score": 100,
+          "coverage_percent": 88.8,
+          "gate_passed": true,
+          "gate_reasons": [],
+          "evidence_complete": true,
+          "created_at": "2026-12-23T19:42:00Z"
+        },
+        {
+          "id": "demo-run-44",
+          "run_number": 44,
+          "branch": "pr/external-contrib",
+          "commit_sha": "71fe08a4c210",
+          "actor": "external-contributor",
+          "trigger_event": "pull_request",
+          "trust_level": "untrusted_fork",
+          "status": "failed",
+          "security_status": "failed",
+          "security_score": 88,
+          "coverage_percent": 84.0,
+          "gate_passed": false,
+          "gate_reasons": [
+            "Coverage 84.0% is below policy minimum 85.0%.",
+            "Open high findings (1) exceed policy limit (0)."
+          ],
+          "evidence_complete": true,
+          "created_at": "2026-12-18T11:15:00Z"
+        }
+      ],
+      "jobs_by_run": {
+        "demo-run-48": [
+          {
+            "id": "job-48-verify",
+            "job_key": "verify",
+            "name": "Lint & Unit Suite",
+            "depends_on": [],
+            "environment_name": null,
+            "status": "passed",
+            "steps": [
+              { "id": "step-48-1", "name": "Flake8 & JS Syntax", "status": "passed" },
+              { "id": "step-48-2", "name": "Pytest >=85% Coverage", "status": "passed" }
+            ]
+          },
+          {
+            "id": "job-48-security",
+            "job_key": "security",
+            "name": "5-Layer DevSecOps Scan",
+            "depends_on": ["verify"],
+            "environment_name": null,
+            "status": "passed",
+            "steps": [
+              { "id": "step-48-3", "name": "Semgrep SAST + Gitleaks", "status": "passed" },
+              { "id": "step-48-4", "name": "Trivy OS + IaC + SBOM", "status": "passed" }
+            ]
+          },
+          {
+            "id": "job-48-deploy",
+            "job_key": "deploy",
+            "name": "Deploy Production",
+            "depends_on": ["security"],
+            "environment_name": "production",
+            "status": "passed",
+            "steps": [
+              { "id": "step-48-5", "name": "Helm Atomic Rollout", "status": "passed" }
+            ]
+          }
+        ],
+        "demo-run-47": [
+          {
+            "id": "job-47-verify",
+            "job_key": "verify",
+            "name": "Lint & Unit Suite",
+            "depends_on": [],
+            "environment_name": null,
+            "status": "passed",
+            "steps": [
+              { "id": "step-47-1", "name": "Pytest & Security Suite", "status": "passed" }
+            ]
+          },
+          {
+            "id": "job-47-security",
+            "job_key": "security",
+            "name": "5-Layer DevSecOps Scan",
+            "depends_on": ["verify"],
+            "environment_name": null,
+            "status": "passed",
+            "steps": [
+              { "id": "step-47-2", "name": "Trivy + SBOM Attestation", "status": "passed" }
+            ]
+          }
+        ],
+        "demo-run-44": [
+          {
+            "id": "job-44-verify",
+            "job_key": "verify",
+            "name": "Fork PR Isolated Verify",
+            "depends_on": [],
+            "environment_name": null,
+            "status": "failed",
+            "steps": [
+              { "id": "step-44-1", "name": "Zero-Secret Sandbox Run", "status": "failed" }
+            ]
+          }
+        ]
+      },
+      "logs_by_step": {
+        "step-48-1": "[15:18:02Z] sandbox=gvisor runtime=runsc uid=10001 cap-drop=ALL network=none\n[15:18:03Z] + flake8 --jobs=1 app sentinelci_core worker alembic tests/ scripts/\n[15:18:05Z] flake8 exited 0 (0 issues)\n[15:18:05Z] + node --check app/dashboard/app.js -> OK",
+        "step-48-2": "[15:18:06Z] + pytest --cov=app --cov=sentinelci_core --cov=worker --cov-fail-under=85\n[15:18:24Z] 81 passed in 18.42s | Total coverage: 89.49% (>=85% gate passed)\n[15:18:24Z] secret-scrubber active: 0 secret bytes leaked",
+        "step-48-3": "[15:18:26Z] Semgrep SARIF: 0 critical, 0 high, 0 medium\n[15:18:28Z] Gitleaks secret scan: 0 exposed secrets (zero-tolerance passed)",
+        "step-48-4": "[15:18:30Z] Trivy (os,library,config): 0 critical, 0 high, 0 medium, 0 low\n[15:18:33Z] Generated CycloneDX 1.5 SBOM -> sbom-cyclonedx.json (sha256: 7f2c9a18e4b0...)\n[15:18:34Z] Signed provenance attestation verified via ECDSA P-256",
+        "step-48-5": "[15:18:40Z] Approval verified: maya.chen@acme-sec.dev (role=owner)\n[15:18:41Z] Injecting DEPLOY_TOKEN=[REDACTED] (AES-256-GCM decrypted in-memory only)\n[15:18:48Z] helm upgrade --install sentinelci-prod --atomic -> deployed rev 14\n[15:18:52Z] smoke_deploy.py: /healthz 200, /readyz 200, CSP/HSTS/CORS PASS",
+        "step-47-1": "[19:42:10Z] 81 passed | IDOR 22-endpoint matrix 100% blocked | SSRF 10/10 blocked",
+        "step-47-2": "[19:42:22Z] CycloneDX 1.5 SBOM + SHA256SUMS.txt uploaded to KMS-encrypted S3",
+        "step-44-1": "[11:15:04Z] trust_level=untrusted_fork -> 0 project/environment secrets injected\n[11:15:19Z] Coverage 84.0% < policy minimum 85.0%\n[11:15:20Z] Fail-closed release gate BLOCKED deployment"
+      },
+      "findings": [
+        {
+          "id": "find-clean-1",
+          "advisory_id": "CKV_DOCKER_2",
+          "scanner": "Trivy-IaC",
+          "category": "iac",
+          "severity": "low",
+          "package_name": "",
+          "file_path": "Dockerfile.worker",
+          "line_number": 35,
+          "title": "Optional HEALTHCHECK instruction recommended for worker daemon container",
+          "status": "waived"
+        }
+      ],
+      "waivers": [
+        {
+          "id": "waiv-clean-1",
+          "finding_id": "find-clean-1",
+          "fingerprint": "a49d2e80c71b",
+          "approved_by": "maya.chen@acme-sec.dev",
+          "reason": "Worker is pull-only with zero listening ports; liveness tracked via control-plane lease heartbeats.",
+          "expires_at": "2027-02-15T00:00:00Z",
+          "revoked_at": null
+        }
+      ],
+      "artifacts": [
+        {
+          "id": "art-48-sbom",
+          "filename": "sbom-cyclonedx-run48.json",
+          "size_bytes": 148920,
+          "sha256": "7f2c9a18e4b019c5d33f8a41e09c2b6d8814a5f2b319c7d6e22a9103f44b8e11",
+          "analysis_status": "PASS",
+          "analysis_score": 100,
+          "created_at": "2026-12-24T15:18:35Z"
+        },
+        {
+          "id": "art-48-trivy",
+          "filename": "trivy-os-library-run48.json",
+          "size_bytes": 62410,
+          "sha256": "3b91e7c0a21144f8c90a1b2e3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d",
+          "analysis_status": "PASS",
+          "analysis_score": 100,
+          "created_at": "2026-12-24T15:18:32Z"
+        }
+      ],
+      "secrets": [
+        {
+          "id": "sec-1",
+          "name": "DEPLOY_TOKEN",
+          "kms_key_id": "alias/sentinelci-prod-platform",
+          "created_by": "maya.chen@acme-sec.dev",
+          "updated_at": "2026-12-20T09:10:00Z"
+        },
+        {
+          "id": "sec-2",
+          "name": "COSIGN_OIDC_AUDIENCE",
+          "kms_key_id": "alias/sentinelci-prod-platform",
+          "created_by": "maya.chen@acme-sec.dev",
+          "updated_at": "2026-12-21T14:22:00Z"
+        }
+      ],
+      "environments": [
+        {
+          "id": "env-staging",
+          "name": "staging",
+          "branch_pattern": "main",
+          "requires_approval": false
+        },
+        {
+          "id": "env-prod",
+          "name": "production",
+          "branch_pattern": "main",
+          "requires_approval": true
+        }
+      ],
+      "channels": [
+        {
+          "id": "ch-discord",
+          "name": "sec-release-alerts",
+          "channel_type": "discord",
+          "events": ["run.passed", "run.failed"],
+          "is_active": true
+        },
+        {
+          "id": "ch-slack",
+          "name": "platform-oncall",
+          "channel_type": "slack",
+          "events": ["run.failed"],
+          "is_active": true
+        }
+      ],
+      "tokens": [
+        {
+          "id": "tok-1",
+          "name": "ci-release-cli",
+          "token_prefix": "sci_9f4b",
+          "scopes": ["read", "write"],
+          "expires_at": "2027-01-23T00:00:00Z",
+          "revoked_at": null
+        }
+      ]
+    },
+    {
+      "id": "demo-proj-payments",
+      "organization_id": "demo-org-acme",
+      "name": "Payments API (Blocked Gate Demo)",
+      "slug": "payments-api",
+      "repository_full_name": "acme-security/payments-api",
+      "default_branch": "main",
+      "policy": {
+        "max_critical": 0,
+        "max_high": 0,
+        "max_medium": 3,
+        "max_low": 10,
+        "min_coverage_percent": 80.0,
+        "block_on_unknown": true,
+        "block_on_unfixed": false,
+        "mandatory_scanners": ["semgrep", "gitleaks", "trivy", "pip-audit"]
+      },
+      "pipeline_configs": [
+        {
+          "id": "cfg-pay-v2",
+          "version": 2,
+          "is_active": true,
+          "raw_yaml": "version: 1\njobs:\n  test:\n    name: Unit & Contract Tests\n    image: python:3.11-slim\n    steps:\n      - name: Pytest\n        run: pytest app\n  scan:\n    name: Security Gate\n    image: aquasec/trivy:0.59\n    needs: [test]\n    steps:\n      - name: Full 5-Category Audit\n        run: sentinelci scan --all\n  deploy:\n    name: Promote Staging\n    image: alpine/helm:3.16\n    needs: [scan]\n    environment: staging\n    steps:\n      - name: Helm Upgrade\n        run: helm upgrade --install payments infra/helm/payments --atomic"
+        }
+      ],
+      "trends": [
+        { "run_number": 18, "score": 92, "coverage": 83.4, "status": "passed" },
+        { "run_number": 19, "score": 94, "coverage": 84.1, "status": "passed" },
+        { "run_number": 20, "score": 68, "coverage": 82.0, "status": "failed" },
+        { "run_number": 21, "score": 52, "coverage": 81.6, "status": "failed" }
+      ],
+      "runs": [
+        {
+          "id": "demo-pay-21",
+          "run_number": 21,
+          "branch": "feat/webhook-refunds",
+          "commit_sha": "e81d04b9f722",
+          "actor": "alex.rivera@acme-sec.dev",
+          "trigger_event": "pull_request",
+          "trust_level": "trusted",
+          "status": "failed",
+          "security_status": "failed",
+          "security_score": 52,
+          "coverage_percent": 81.6,
+          "gate_passed": false,
+          "gate_reasons": [
+            "Detected 1 exposed secret finding(s) (zero-tolerance policy).",
+            "Open critical findings (1) exceed policy limit (0).",
+            "Open high findings (2) exceed policy limit (0)."
+          ],
+          "evidence_complete": true,
+          "created_at": "2026-12-24T13:05:00Z"
+        },
+        {
+          "id": "demo-pay-19",
+          "run_number": 19,
+          "branch": "main",
+          "commit_sha": "44c8a210f91a",
+          "actor": "maya.chen@acme-sec.dev",
+          "trigger_event": "push",
+          "trust_level": "trusted",
+          "status": "passed",
+          "security_status": "passed",
+          "security_score": 94,
+          "coverage_percent": 84.1,
+          "gate_passed": true,
+          "gate_reasons": [],
+          "evidence_complete": true,
+          "created_at": "2026-12-22T16:30:00Z"
+        }
+      ],
+      "jobs_by_run": {
+        "demo-pay-21": [
+          {
+            "id": "job-pay-test",
+            "job_key": "test",
+            "name": "Unit & Contract Tests",
+            "depends_on": [],
+            "environment_name": null,
+            "status": "passed",
+            "steps": [
+              { "id": "step-pay-1", "name": "Pytest Suite", "status": "passed" }
+            ]
+          },
+          {
+            "id": "job-pay-scan",
+            "job_key": "scan",
+            "name": "Security Gate",
+            "depends_on": ["test"],
+            "environment_name": null,
+            "status": "failed",
+            "steps": [
+              { "id": "step-pay-2", "name": "5-Category Security Audit", "status": "failed" }
+            ]
+          },
+          {
+            "id": "job-pay-deploy",
+            "job_key": "deploy",
+            "name": "Promote Staging",
+            "depends_on": ["scan"],
+            "environment_name": "staging",
+            "status": "skipped",
+            "steps": [
+              { "id": "step-pay-3", "name": "Helm Upgrade (Blocked)", "status": "skipped" }
+            ]
+          }
+        ],
+        "demo-pay-19": [
+          {
+            "id": "job-pay-19-1",
+            "job_key": "test",
+            "name": "Unit & Contract Tests",
+            "depends_on": [],
+            "environment_name": null,
+            "status": "passed",
+            "steps": [
+              { "id": "step-pay-19-1", "name": "Pytest Suite", "status": "passed" }
+            ]
+          }
+        ]
+      },
+      "logs_by_step": {
+        "step-pay-1": "[13:05:08Z] 42 passed in 4.11s | Coverage 81.6%",
+        "step-pay-2": "[13:05:14Z] Semgrep SAST: 1 HIGH (SQL query interpolation in billing/refunds.py:84)\n[13:05:15Z] Gitleaks: 1 CRITICAL exposed credential in config/stripe_test.env:3 -> value [REDACTED]\n[13:05:18Z] Trivy Container + SCA: 1 HIGH (urllib3 1.26.4 -> fix 2.2.2), 1 MEDIUM (IaC public S3 ACL)\n[13:05:19Z] FAIL-CLOSED RELEASE GATE: BLOCKED (score 52/100). Downstream deploy skipped.",
+        "step-pay-3": "[13:05:19Z] Skipped because upstream job 'scan' failed release gate.",
+        "step-pay-19-1": "[16:30:11Z] All checks passed on main (score 94/100)."
+      },
+      "findings": [
+        {
+          "id": "find-pay-secret",
+          "advisory_id": "GITLEAKS-STRIPE-KEY",
+          "scanner": "Gitleaks",
+          "category": "secrets",
+          "severity": "critical",
+          "package_name": "",
+          "file_path": "config/stripe_test.env",
+          "line_number": 3,
+          "title": "Hardcoded payment gateway API key detected (raw secret scrubbed)",
+          "status": "open"
+        },
+        {
+          "id": "find-pay-sast",
+          "advisory_id": "PYTHON-SQLALCHEMY-SQLI",
+          "scanner": "Semgrep",
+          "category": "sast",
+          "severity": "high",
+          "package_name": "",
+          "file_path": "billing/refunds.py",
+          "line_number": 84,
+          "title": "Unparameterized SQL string interpolation in refund lookup",
+          "status": "open"
+        },
+        {
+          "id": "find-pay-sca",
+          "advisory_id": "CVE-2024-37891",
+          "scanner": "Trivy",
+          "category": "sca",
+          "severity": "high",
+          "package_name": "urllib3",
+          "installed_version": "1.26.4",
+          "fixed_version": "2.2.2",
+          "title": "Proxy-Authorization header not stripped on cross-origin redirect",
+          "status": "open"
+        },
+        {
+          "id": "find-pay-container",
+          "advisory_id": "CVE-2024-6119",
+          "scanner": "Trivy-OS",
+          "category": "container",
+          "severity": "medium",
+          "package_name": "openssl",
+          "installed_version": "3.0.11-1",
+          "fixed_version": "3.0.14-1",
+          "title": "OpenSSL X.509 name check vulnerability in base image",
+          "status": "open"
+        },
+        {
+          "id": "find-pay-iac",
+          "advisory_id": "AVD-AWS-0086",
+          "scanner": "Trivy-IaC",
+          "category": "iac",
+          "severity": "medium",
+          "package_name": "",
+          "file_path": "infra/payments_bucket.tf",
+          "line_number": 12,
+          "title": "S3 bucket does not block public ACLs",
+          "status": "open"
+        }
+      ],
+      "waivers": [],
+      "artifacts": [
+        {
+          "id": "art-pay-21",
+          "filename": "trivy-fail-run21.json",
+          "size_bytes": 84112,
+          "sha256": "9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d",
+          "analysis_status": "FAIL",
+          "analysis_score": 52,
+          "created_at": "2026-12-24T13:05:20Z"
+        }
+      ],
+      "secrets": [
+        {
+          "id": "sec-pay-1",
+          "name": "STRIPE_WEBHOOK_SECRET",
+          "kms_key_id": "alias/sentinelci-prod-platform",
+          "created_by": "maya.chen@acme-sec.dev",
+          "updated_at": "2026-12-19T12:00:00Z"
+        }
+      ],
+      "environments": [
+        {
+          "id": "env-pay-stg",
+          "name": "staging",
+          "branch_pattern": "main",
+          "requires_approval": false
+        }
+      ],
+      "channels": [
+        {
+          "id": "ch-pay-discord",
+          "name": "payments-sec-gate",
+          "channel_type": "discord",
+          "events": ["run.failed"],
+          "is_active": true
+        }
+      ],
+      "tokens": []
+    }
+  ]
+}

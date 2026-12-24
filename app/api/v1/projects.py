@@ -5,9 +5,12 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.auth.dependencies import get_current_principal
+from app.auth.rbac import require_org_role, require_project_role
+from app.auth.security import Principal
 from app.db.models import (
     AuditLog,
-    Organization,
+    Membership,
     PipelineRun,
     Project,
     SecurityFinding,
@@ -33,11 +36,10 @@ router = APIRouter(prefix="/projects", tags=["projects"])
 )
 def create_project(
     payload: ProjectCreate,
+    principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> Project:
-    org = db.get(Organization, payload.organization_id)
-    if org is None:
-        raise HTTPException(status_code=404, detail="Organization not found.")
+    require_org_role(db, principal, payload.organization_id, min_role="admin")
 
     project = Project(
         organization_id=payload.organization_id,
@@ -64,7 +66,7 @@ def create_project(
         AuditLog(
             organization_id=project.organization_id,
             project_id=project.id,
-            actor="api",
+            actor=principal.email,
             action="project.created",
             resource_type="project",
             resource_id=str(project.id),
@@ -85,11 +87,21 @@ def list_projects(
     is_active: bool | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> PaginatedResponse[ProjectRead]:
     filters = []
     if organization_id is not None:
+        require_org_role(db, principal, organization_id, min_role="viewer")
         filters.append(Project.organization_id == organization_id)
+    else:
+        member_org_ids = select(Membership.organization_id).where(
+            Membership.user_id == principal.user_id
+        )
+        filters.append(Project.organization_id.in_(member_org_ids))
+        if principal.token_org_id is not None:
+            filters.append(Project.organization_id == principal.token_org_id)
+
     if is_active is not None:
         filters.append(Project.is_active == is_active)
 
@@ -116,11 +128,10 @@ def list_projects(
 @router.get("/{project_id}", response_model=ProjectRead)
 def get_project(
     project_id: uuid.UUID,
+    principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> Project:
-    project = db.get(Project, project_id)
-    if project is None:
-        raise HTTPException(status_code=404, detail="Project not found.")
+    project, _ = require_project_role(db, principal, project_id, min_role="viewer")
     return project
 
 
@@ -128,11 +139,10 @@ def get_project(
 def update_project(
     project_id: uuid.UUID,
     payload: ProjectUpdate,
+    principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> Project:
-    project = db.get(Project, project_id)
-    if project is None:
-        raise HTTPException(status_code=404, detail="Project not found.")
+    project, _ = require_project_role(db, principal, project_id, min_role="maintainer")
 
     changes = payload.model_dump(exclude_unset=True)
     for field_name, value in changes.items():
@@ -144,7 +154,7 @@ def update_project(
         AuditLog(
             organization_id=project.organization_id,
             project_id=project.id,
-            actor="api",
+            actor=principal.email,
             action="project.updated",
             resource_type="project",
             resource_id=str(project.id),
@@ -159,11 +169,10 @@ def update_project(
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_project(
     project_id: uuid.UUID,
+    principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> Response:
-    project = db.get(Project, project_id)
-    if project is None:
-        raise HTTPException(status_code=404, detail="Project not found.")
+    project, _ = require_project_role(db, principal, project_id, min_role="admin")
 
     org_id = project.organization_id
     slug = project.slug
@@ -172,7 +181,7 @@ def delete_project(
         AuditLog(
             organization_id=org_id,
             project_id=None,
-            actor="api",
+            actor=principal.email,
             action="project.deleted",
             resource_type="project",
             resource_id=str(project_id),
@@ -187,11 +196,10 @@ def delete_project(
 def get_project_trends(
     project_id: uuid.UUID,
     limit: int = Query(default=20, ge=1, le=100),
+    principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> ProjectTrendsRead:
-    project = db.get(Project, project_id)
-    if project is None:
-        raise HTTPException(status_code=404, detail="Project not found.")
+    require_project_role(db, principal, project_id, min_role="viewer")
 
     recent_runs = list(
         db.scalars(

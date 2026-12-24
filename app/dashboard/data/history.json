@@ -1,47 +1,8 @@
 [
-  {
-    "run": 41,
-    "date": "2026-06-12",
-    "status": "passed",
-    "score": 100,
-    "coverage": 68,
-    "critical": 0,
-    "high": 0
-  },
-  {
-    "run": 42,
-    "date": "2026-06-14",
-    "status": "failed",
-    "score": 80,
-    "coverage": 70,
-    "critical": 1,
-    "high": 0
-  },
-  {
-    "run": 43,
-    "date": "2026-06-16",
-    "status": "failed",
-    "score": 90,
-    "coverage": 71,
-    "critical": 0,
-    "high": 1
-  },
-  {
-    "run": 44,
-    "date": "2026-06-18",
-    "status": "passed",
-    "score": 100,
-    "coverage": 73,
-    "critical": 0,
-    "high": 0
-  },
-  {
-    "run": 45,
-    "date": "2026-06-19",
-    "status": "failed",
-    "score": 90,
-    "coverage": 73,
-    "critical": 0,
-    "high": 1
-  }
+  { "run": 43, "date": "2026-12-16", "status": "failed", "score": 76, "coverage": 81.2, "critical": 1, "high": 1 },
+  { "run": 44, "date": "2026-12-18", "status": "failed", "score": 88, "coverage": 84.0, "critical": 0, "high": 1 },
+  { "run": 45, "date": "2026-12-20", "status": "passed", "score": 96, "coverage": 86.4, "critical": 0, "high": 0 },
+  { "run": 46, "date": "2026-12-21", "status": "passed", "score": 98, "coverage": 87.9, "critical": 0, "high": 0 },
+  { "run": 47, "date": "2026-12-23", "status": "passed", "score": 100, "coverage": 88.8, "critical": 0, "high": 0 },
+  { "run": 48, "date": "2026-12-24", "status": "passed", "score": 100, "coverage": 89.5, "critical": 0, "high": 0 }
 ]

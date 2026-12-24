@@ -1,0 +1,92 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sentinelci-worker
+  labels:
+    app.kubernetes.io/name: sentinelci
+    app.kubernetes.io/component: worker
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sentinelci
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sentinelci
+        app.kubernetes.io/component: worker
+    spec:
+      runtimeClassName: {{ .Values.worker.runtimeClassName }}
+      serviceAccountName: {{ .Values.worker.serviceAccountName }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: "{{ .Values.worker.image.repository }}:{{ .Values.worker.image.tag }}"
+          imagePullPolicy: {{ .Values.worker.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: SENTINELCI_API_URL
+              value: "http://sentinelci-api:{{ .Values.api.port }}"
+            {{- if .Values.worker.trivyDbCache.enabled }}
+            - name: TRIVY_CACHE_DIR
+              value: /var/cache/trivy
+            - name: TRIVY_SKIP_DB_UPDATE
+              value: "true"
+            {{- end }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.worker.existingSecretName }}
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.worker.trivyDbCache.enabled }}
+            - name: trivy-db-cache
+              mountPath: /var/cache/trivy
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+        {{- if .Values.worker.trivyDbCache.enabled }}
+        - name: trivy-db-cache
+          persistentVolumeClaim:
+            claimName: {{ .Values.worker.trivyDbCache.existingClaim }}
+            readOnly: true
+        {{- end }}
+---
+{{- if .Values.worker.autoscaling.enabled }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: sentinelci-worker-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: sentinelci-worker
+  minReplicas: {{ .Values.worker.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.worker.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.worker.autoscaling.targetCPUUtilizationPercentage }}
+{{- end }}

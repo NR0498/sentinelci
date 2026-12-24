@@ -1,0 +1,6 @@
+apiVersion: v2
+name: sentinelci
+description: Production Helm chart for SentinelCI Control Plane API and Isolated Workers
+type: application
+version: 0.1.0
+appVersion: "1.2.0"

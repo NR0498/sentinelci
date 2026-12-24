@@ -1,19 +1,40 @@
 ---
-- name: Deploy SentinelCI demo stack
+- name: Deploy SentinelCI stack with health-gated rollout and rollback
   hosts: app_hosts
   become: true
   collections:
     - community.docker
   vars:
-    sentinelci_app_image: "docker.io/library/sentinelci-app:latest"
-    sentinelci_proxy_image: "docker.io/library/sentinelci-proxy:latest"
+    sentinelci_registry: "ghcr.io/nr0498"
+    sentinelci_image_tag: "latest"
+    sentinelci_previous_tag: ""
+    sentinelci_app_image: "{{ sentinelci_registry }}/sentinelci-app:{{ sentinelci_image_tag }}"
+    sentinelci_proxy_image: "{{ sentinelci_registry }}/sentinelci-proxy:{{ sentinelci_image_tag }}"
     sentinelci_app_container: "sentinelci-app"
     sentinelci_proxy_container: "sentinelci-proxy"
     sentinelci_network: "sentinelci-network"
-    sentinelci_app_port: 8000
     sentinelci_proxy_port: 8080
+    sentinelci_app_env: "production"
+    sentinelci_database_url: "{{ lookup('env', 'DATABASE_URL') }}"
+    sentinelci_allowed_origins: "{{ lookup('env', 'ALLOWED_ORIGINS') | default('https://sentinelci.example.com', true) }}"
+    sentinelci_s3_bucket: "{{ lookup('env', 'S3_BUCKET') }}"
+    sentinelci_jwt_secret: "{{ lookup('env', 'SENTINELCI_JWT_SECRET') }}"
+    sentinelci_kms_key_id: "{{ lookup('env', 'SENTINELCI_KMS_KEY_ID') }}"
+    sentinelci_kms_master_key: "{{ lookup('env', 'SENTINELCI_KMS_MASTER_KEY') }}"
 
   tasks:
+    - name: Validate required production deployment configuration
+      ansible.builtin.assert:
+        that:
+          - sentinelci_database_url | length > 0
+          - sentinelci_s3_bucket | length > 0
+          - sentinelci_jwt_secret | length >= 32
+          - sentinelci_kms_master_key | length > 0
+        fail_msg: >-
+          Required production env vars (DATABASE_URL, S3_BUCKET,
+          SENTINELCI_JWT_SECRET >= 32 chars, SENTINELCI_KMS_MASTER_KEY) must be set.
+      when: sentinelci_app_env != "local"
+
     - name: Install Docker engine requirements
       ansible.builtin.apt:
         name:
@@ -34,64 +55,88 @@
         name: "{{ sentinelci_network }}"
         state: present
 
-    - name: Pull latest SentinelCI app image
-      community.docker.docker_image:
-        name: "{{ sentinelci_app_image }}"
-        source: pull
-
-    - name: Pull latest SentinelCI proxy image
-      community.docker.docker_image:
-        name: "{{ sentinelci_proxy_image }}"
-        source: pull
-
-    - name: Stop old SentinelCI proxy container if running
-      community.docker.docker_container:
-        name: "{{ sentinelci_proxy_container }}"
-        state: absent
-
-    - name: Stop old SentinelCI API container if running
-      community.docker.docker_container:
-        name: "{{ sentinelci_app_container }}"
-        state: absent
-
-    - name: Run SentinelCI API container
-      community.docker.docker_container:
-        name: "{{ sentinelci_app_container }}"
-        image: "{{ sentinelci_app_image }}"
-        state: started
-        restart_policy: unless-stopped
-        recreate: true
-        networks:
-          - name: "{{ sentinelci_network }}"
-        published_ports:
-          - "{{ sentinelci_app_port }}:8000"
-
-    - name: Run SentinelCI proxy container
-      community.docker.docker_container:
-        name: "{{ sentinelci_proxy_container }}"
-        image: "{{ sentinelci_proxy_image }}"
-        state: started
-        restart_policy: unless-stopped
-        recreate: true
-        networks:
-          - name: "{{ sentinelci_network }}"
-        published_ports:
-          - "{{ sentinelci_proxy_port }}:80"
-
-    - name: Collect SentinelCI API container status
+    - name: Record currently running app image for rollback
       community.docker.docker_container_info:
         name: "{{ sentinelci_app_container }}"
-      register: sentinelci_app_info
+      register: existing_app_info
 
-    - name: Collect SentinelCI proxy container status
-      community.docker.docker_container_info:
-        name: "{{ sentinelci_proxy_container }}"
-      register: sentinelci_proxy_info
+    - name: Pull target SentinelCI images
+      community.docker.docker_image:
+        name: "{{ item }}"
+        source: pull
+      loop:
+        - "{{ sentinelci_app_image }}"
+        - "{{ sentinelci_proxy_image }}"
 
-    - name: Show deployed container status
+    - name: Deploy updated SentinelCI stack and verify readiness
+      block:
+        - name: Run SentinelCI API container (internal network only, no public port 8000)
+          community.docker.docker_container:
+            name: "{{ sentinelci_app_container }}"
+            image: "{{ sentinelci_app_image }}"
+            state: started
+            restart_policy: unless-stopped
+            recreate: true
+            capabilities: []
+            drop_capabilities:
+              - ALL
+            security_opts:
+              - "no-new-privileges:true"
+            networks:
+              - name: "{{ sentinelci_network }}"
+            env:
+              APP_ENV: "{{ sentinelci_app_env }}"
+              DATABASE_URL: "{{ sentinelci_database_url }}"
+              ALLOWED_ORIGINS: "{{ sentinelci_allowed_origins }}"
+              S3_BUCKET: "{{ sentinelci_s3_bucket }}"
+              SENTINELCI_JWT_SECRET: "{{ sentinelci_jwt_secret }}"
+              SENTINELCI_KMS_KEY_ID: "{{ sentinelci_kms_key_id }}"
+              SENTINELCI_KMS_MASTER_KEY: "{{ sentinelci_kms_master_key }}"
+
+        - name: Run unprivileged SentinelCI reverse-proxy container
+          community.docker.docker_container:
+            name: "{{ sentinelci_proxy_container }}"
+            image: "{{ sentinelci_proxy_image }}"
+            state: started
+            restart_policy: unless-stopped
+            recreate: true
+            drop_capabilities:
+              - ALL
+            security_opts:
+              - "no-new-privileges:true"
+            networks:
+              - name: "{{ sentinelci_network }}"
+            published_ports:
+              - "{{ sentinelci_proxy_port }}:8080"
+
+        - name: Verify API readiness via proxy /readyz endpoint
+          ansible.builtin.uri:
+            url: "http://127.0.0.1:{{ sentinelci_proxy_port }}/readyz"
+            method: GET
+            status_code: 200
+            return_content: true
+          register: readyz_check
+          retries: 12
+          delay: 5
+          until: readyz_check.status == 200
+      rescue:
+        - name: Roll back SentinelCI API container to previous image on readiness failure
+          community.docker.docker_container:
+            name: "{{ sentinelci_app_container }}"
+            image: "{{ existing_app_info.container.Config.Image | default(sentinelci_registry ~ '/sentinelci-app:' ~ sentinelci_previous_tag) }}"
+            state: started
+            recreate: true
+            networks:
+              - name: "{{ sentinelci_network }}"
+          when: existing_app_info.exists or (sentinelci_previous_tag | length > 0)
+
+        - name: Fail deployment after rollback
+          ansible.builtin.fail:
+            msg: "SentinelCI deployment failed /readyz health gate and was rolled back."
+
+    - name: Show verified deployment status
       ansible.builtin.debug:
         msg:
-          - "App running: {{ sentinelci_app_info.container.State.Status }}"
-          - "Proxy running: {{ sentinelci_proxy_info.container.State.Status }}"
-          - "App image: {{ sentinelci_app_info.container.Config.Image }}"
-          - "Proxy image: {{ sentinelci_proxy_info.container.Config.Image }}"
+          - "Deployment verified healthy via /readyz"
+          - "App image: {{ sentinelci_app_image }}"
+          - "Proxy image: {{ sentinelci_proxy_image }}"

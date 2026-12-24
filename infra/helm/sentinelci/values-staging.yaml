@@ -1,0 +1,26 @@
+global:
+  environment: staging
+
+api:
+  replicas: 2
+  existingSecretName: sentinelci-staging-api-secrets
+  allowedOrigins: "https://staging.sentinelci.example.com"
+  autoscaling:
+    minReplicas: 2
+    maxReplicas: 6
+
+worker:
+  replicas: 2
+  runtimeClassName: gvisor
+  existingSecretName: sentinelci-staging-worker-secrets
+  autoscaling:
+    minReplicas: 2
+    maxReplicas: 8
+  trivyDbCache:
+    enabled: true
+    existingClaim: sentinelci-staging-trivy-db-ro
+
+ingress:
+  enabled: true
+  host: staging.sentinelci.example.com
+  tlsSecretName: sentinelci-staging-tls

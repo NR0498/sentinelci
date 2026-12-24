@@ -56,6 +56,7 @@ services:
         condition: service_healthy
     environment:
       APP_ENV: local
+      ALLOWED_ORIGINS: http://127.0.0.1:8080,http://localhost:8080
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-sentinelci}:${POSTGRES_PASSWORD:-sentinelci}@postgres:5432/${POSTGRES_DB:-sentinelci}
       AWS_ENDPOINT_URL: http://localstack:4566
       AWS_DEFAULT_REGION: us-east-1
@@ -89,11 +90,11 @@ services:
       app:
         condition: service_healthy
     ports:
-      - "8080:80"
+      - "8080:8080"
     networks:
       - sentinelci-network
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/health"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/health"]
       interval: 5s
       timeout: 3s
       retries: 15

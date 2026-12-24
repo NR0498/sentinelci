@@ -224,7 +224,8 @@ class PipelineRun(Base):
     __table_args__ = (
         UniqueConstraint("project_id", "run_number", name="uq_run_project_number"),
         CheckConstraint(
-            "status IN ('queued', 'running', 'passed', 'failed', 'cancelled', 'timed_out')",
+            "status IN ('queued', 'running', 'awaiting_approval', "
+            "'passed', 'failed', 'cancelled', 'timed_out')",
             name="valid_run_status",
         ),
         CheckConstraint(
@@ -313,7 +314,11 @@ class PipelineJob(Base):
     )
     job_key: Mapped[str] = mapped_column(Text, nullable=False)
     name: Mapped[str] = mapped_column(Text, nullable=False)
+    image: Mapped[str] = mapped_column(Text, nullable=False, default="python:3.11-slim")
     depends_on: Mapped[list[str]] = mapped_column(JSONBType, nullable=False, default=list)
+    environment_name: Mapped[str | None] = mapped_column(Text)
+    max_retries: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    timeout_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=15)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="queued")
     worker_id: Mapped[str | None] = mapped_column(Text)
     attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
@@ -347,6 +352,8 @@ class PipelineStep(Base):
     )
     step_index: Mapped[int] = mapped_column(Integer, nullable=False)
     name: Mapped[str] = mapped_column(Text, nullable=False)
+    command: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    timeout_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=600)
     status: Mapped[str] = mapped_column(Text, nullable=False, default="queued")
     exit_code: Mapped[int | None] = mapped_column(Integer)
     log_s3_key: Mapped[str | None] = mapped_column(Text)
@@ -632,4 +639,132 @@ class AuditLog(Base):
     ip_address: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+
+class CacheEntry(Base):
+    __tablename__ = "cache_entries"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id",
+            "trust_scope",
+            "cache_key",
+            name="uq_cache_project_scope_key",
+        ),
+        CheckConstraint(
+            "trust_scope IN ('trusted', 'fork')",
+            name="valid_cache_trust_scope",
+        ),
+        CheckConstraint(
+            "size_bytes >= 0",
+            name="cache_size_non_negative",
+        ),
+        Index(
+            "ix_cache_entries_project_scope_expires",
+            "project_id",
+            "trust_scope",
+            "expires_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=new_uuid7
+    )
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    trust_scope: Mapped[str] = mapped_column(Text, nullable=False, default="trusted")
+    cache_key: Mapped[str] = mapped_column(Text, nullable=False)
+    object_key: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    sha256: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_accessed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+
+class ApiToken(Base):
+    __tablename__ = "api_tokens"
+    __table_args__ = (
+        Index("ix_api_tokens_user_revoked", "user_id", "revoked_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=new_uuid7
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    token_prefix: Mapped[str] = mapped_column(Text, nullable=False)
+    token_hash: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    scopes: Mapped[list[str]] = mapped_column(
+        JSONBType, nullable=False, default=lambda: ["read", "write"]
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+
+
+class NotificationChannel(Base):
+    __tablename__ = "notification_channels"
+    __table_args__ = (
+        CheckConstraint(
+            "channel_type IN ('discord', 'slack', 'webhook')",
+            name="valid_notification_channel_type",
+        ),
+        UniqueConstraint(
+            "project_id", "name", name="uq_notification_channel_project_name"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=new_uuid7
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    channel_type: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    encrypted_webhook_url: Mapped[str] = mapped_column(Text, nullable=False)
+    kms_key_id: Mapped[str] = mapped_column(Text, nullable=False)
+    events: Mapped[list[str]] = mapped_column(
+        JSONBType,
+        nullable=False,
+        default=lambda: ["run.passed", "run.failed"],
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
     )

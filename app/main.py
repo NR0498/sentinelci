@@ -1,7 +1,8 @@
 import logging
+import os
+import time
 import uuid
 from contextlib import asynccontextmanager
-from logging.config import dictConfig
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
@@ -13,67 +14,166 @@ from sqlalchemy.orm import Session
 from app.api.v1 import api_v1_router
 from app.api.v1.artifacts import set_storage_service
 from app.api.v1.health import build_health_router
+from app.api.v1.metrics import router as metrics_router
+from app.auth.rate_limit import RateLimitMiddleware, SlidingWindowRateLimiter
 from app.aws_service import (
     ArtifactTooLargeError,
     AwsArtifactService,
     AwsServiceError,
 )
 from app.db.session import get_db, init_db
-
-
-dictConfig(
-    {
-        "version": 1,
-        "disable_existing_loggers": False,
-        "formatters": {
-            "default": {
-                "format": "%(asctime)s | %(levelname)s | %(name)s | %(message)s",
-            }
-        },
-        "handlers": {
-            "console": {
-                "class": "logging.StreamHandler",
-                "formatter": "default",
-            }
-        },
-        "root": {"handlers": ["console"], "level": "INFO"},
-    }
+from app.observability import (
+    METRICS,
+    bind_log_context,
+    clear_log_context,
+    configure_json_logging,
+    format_traceparent,
+    new_span_id,
+    parse_traceparent,
 )
+
+configure_json_logging()
 
 logger = logging.getLogger("sentinelci.api")
 
+DEFAULT_ALLOWED_ORIGINS = (
+    "http://127.0.0.1:8080,"
+    "http://localhost:8080,"
+    "http://127.0.0.1:3000,"
+    "http://localhost:3000"
+)
+
+
+def resolve_allowed_origins() -> list[str]:
+    raw = os.getenv("ALLOWED_ORIGINS", DEFAULT_ALLOWED_ORIGINS)
+    origins = [
+        origin.strip().rstrip("/")
+        for origin in raw.split(",")
+        if origin.strip() and origin.strip() != "*"
+    ]
+    return origins or ["http://127.0.0.1:8080"]
+
+
 aws_service = AwsArtifactService()
 set_storage_service(aws_service)
+rate_limiter = SlidingWindowRateLimiter(
+    max_requests=int(os.getenv("RATE_LIMIT_REQUESTS_PER_MINUTE", "600")),
+    window_seconds=60,
+)
 dashboard_dir = Path(__file__).resolve().parent / "dashboard"
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    if os.getenv("SENTINELCI_AUTO_SEED_DEMO", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }:
+        try:
+            from app.db.session import SessionLocal
+            from scripts.seed_demo import seed_demo_workspace
+
+            with SessionLocal() as db:
+                info = seed_demo_workspace(db)
+                logger.info("Auto-seeded demo workspace: %s", info)
+        except Exception as exc:
+            logger.warning("Auto-seed demo skipped: %s", exc)
     yield
 
 
-app = FastAPI(title="SentinelCI API", version="1.1.0", lifespan=lifespan)
+app = FastAPI(title="SentinelCI API", version="1.2.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=resolve_allowed_origins(),
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "X-Worker-Token",
+        "X-Request-ID",
+        "X-Metrics-Token",
+        "traceparent",
+    ],
 )
+app.add_middleware(RateLimitMiddleware, limiter=rate_limiter)
 app.include_router(build_health_router(aws_service))
+app.include_router(metrics_router)
 app.include_router(api_v1_router)
 
 
 @app.middleware("http")
-async def log_requests(request: Request, call_next):
+async def security_headers_and_request_logging(request: Request, call_next):
+    request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
+    trace_id, _parent_span_id = parse_traceparent(request.headers.get("traceparent"))
+    span_id = new_span_id()
+    started = time.perf_counter()
+
+    clear_log_context()
+    bind_log_context(
+        request_id=request_id,
+        trace_id=trace_id,
+        span_id=span_id,
+        method=request.method,
+        path=request.url.path,
+    )
     logger.info("Incoming request %s %s", request.method, request.url.path)
-    response = await call_next(request)
+
+    try:
+        response = await call_next(request)
+    except Exception:
+        elapsed = time.perf_counter() - started
+        METRICS.record_http_request(request.method, request.url.path, 500, elapsed)
+        logger.exception(
+            "Unhandled exception on %s %s",
+            request.method,
+            request.url.path,
+            extra={"status_code": 500, "latency_ms": round(elapsed * 1000.0, 2)},
+        )
+        clear_log_context()
+        raise
+
+    elapsed = time.perf_counter() - started
+    METRICS.record_http_request(
+        request.method, request.url.path, response.status_code, elapsed
+    )
+    response.headers["X-Request-ID"] = request_id
+    response.headers["traceparent"] = format_traceparent(trace_id, span_id)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = (
+        "camera=(), microphone=(), geolocation=()"
+    )
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; "
+        "script-src 'self'; "
+        "style-src 'self'; "
+        "font-src 'self' data:; "
+        "img-src 'self' data: blob:; "
+        "media-src 'self' blob:; "
+        "connect-src 'self' https://api.github.com; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'"
+    )
+    env = os.getenv("APP_ENV", os.getenv("SENTINELCI_ENV", "local")).strip().lower()
+    if env != "local" or request.url.scheme == "https":
+        response.headers["Strict-Transport-Security"] = (
+            "max-age=63072000; includeSubDomains"
+        )
     logger.info(
         "Completed request %s %s with status %s",
         request.method,
         request.url.path,
         response.status_code,
+        extra={
+            "status_code": response.status_code,
+            "latency_ms": round(elapsed * 1000.0, 2),
+        },
     )
+    clear_log_context()
     return response
 
 
@@ -107,7 +207,6 @@ def upload_artifact(
             file.filename,
             file.content_type or "application/octet-stream",
         )
-        # Index uploaded artifact metadata in DB when full upload payload is present.
         if (
             isinstance(result, dict)
             and "key" in result

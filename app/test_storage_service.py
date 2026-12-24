@@ -114,6 +114,11 @@ def test_upload_computes_sha256_enforces_limit_and_paginates_55_artifacts_in_db(
     svc._clients["sns"] = fake_sns
 
     with TestClient(app) as client:
+        reg = client.post(
+            "/api/v1/auth/register",
+            json={"email": "storage@acme.test", "display_name": "Storage Owner"},
+        )
+        client.headers["Authorization"] = f"Bearer {reg.json()['access_token']}"
         org_id = client.post(
             "/api/v1/organizations", json={"name": "Org", "slug": "org-art"}
         ).json()["id"]

@@ -1,0 +1,76 @@
+groups:
+  - name: sentinelci.control_plane
+    interval: 30s
+    rules:
+      - alert: SentinelCIApiHighErrorRate
+        expr: |
+          (
+            sum(rate(http_requests_total{status=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(http_requests_total[5m])), 0.001)
+          ) > 0.01
+        for: 5m
+        labels:
+          severity: critical
+          service: sentinelci-api
+        annotations:
+          summary: "SentinelCI API 5xx error rate exceeds 1%"
+          description: "5xx error rate has remained above 1% for 5 minutes. Inspect JSON logs and /readyz."
+          runbook: "docs/RUNBOOKS.md#1-api-5xx-spike-or-database-outage"
+
+      - alert: SentinelCIApiHighLatencyP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (le)
+          ) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+          service: sentinelci-api
+        annotations:
+          summary: "SentinelCI API p95 latency exceeds 500ms"
+          description: "API p95 latency has exceeded 500ms for 5 minutes. Check DB pool utilization and downstream calls."
+
+      - alert: SentinelCIQueueBacklogHigh
+        expr: sentinelci_queue_depth > 50
+        for: 5m
+        labels:
+          severity: warning
+          service: sentinelci-orchestrator
+        annotations:
+          summary: "SentinelCI queued pipeline jobs exceed 50 for 5m"
+          description: "Queue backlog is growing. Verify worker HPA scaling and inspect dead leases."
+          runbook: "docs/RUNBOOKS.md#2-pipeline-queue-backlog--worker-outage"
+
+      - alert: SentinelCIWorkerFleetStalled
+        expr: sentinelci_queue_depth > 0 and sentinelci_worker_active_jobs == 0
+        for: 5m
+        labels:
+          severity: critical
+          service: sentinelci-worker
+        annotations:
+          summary: "Queued jobs exist with zero active worker jobs"
+          description: "Workers are not claiming queued jobs. Check worker pods, auth token/mTLS certs, and egress."
+          runbook: "docs/RUNBOOKS.md#2-pipeline-queue-backlog--worker-outage"
+
+      - alert: SentinelCIScannerErrorSpike
+        expr: sum(increase(sentinelci_scanner_errors_total[15m])) by (scanner) > 5
+        for: 5m
+        labels:
+          severity: warning
+          service: sentinelci-scanners
+        annotations:
+          summary: "Elevated scanner errors for {{ $labels.scanner }}"
+          description: "Scanner {{ $labels.scanner }} failed >5 times in 15m. Check Trivy DB cache and sandbox egress."
+
+      - alert: SentinelCICircuitBreakerOpen
+        expr: sentinelci_circuit_breaker_state == 1
+        for: 2m
+        labels:
+          severity: warning
+          service: sentinelci-integrations
+        annotations:
+          summary: "Outbound circuit breaker open for {{ $labels.service }}"
+          description: "Circuit breaker tripped for {{ $labels.service }} due to repeated upstream failures."
+          runbook: "docs/RUNBOOKS.md#5-outbound-integration-outage-github--webhooks"

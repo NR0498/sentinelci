@@ -1,10 +1,13 @@
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import AuditLog, Project, SecurityPolicy
+from app.auth.dependencies import get_current_principal
+from app.auth.rbac import require_project_role
+from app.auth.security import Principal
+from app.db.models import AuditLog, SecurityPolicy
 from app.db.session import get_db
 from app.schemas.domain import SecurityPolicyRead, SecurityPolicyUpdate
 
@@ -14,11 +17,10 @@ router = APIRouter(prefix="/projects/{project_id}/policy", tags=["policies"])
 @router.get("", response_model=SecurityPolicyRead)
 def get_project_policy(
     project_id: uuid.UUID,
+    principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> SecurityPolicy:
-    project = db.get(Project, project_id)
-    if project is None:
-        raise HTTPException(status_code=404, detail="Project not found.")
+    require_project_role(db, principal, project_id, min_role="viewer")
 
     policy = db.scalar(
         select(SecurityPolicy).where(SecurityPolicy.project_id == project_id)
@@ -35,11 +37,10 @@ def get_project_policy(
 def update_project_policy(
     project_id: uuid.UUID,
     payload: SecurityPolicyUpdate,
+    principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> SecurityPolicy:
-    project = db.get(Project, project_id)
-    if project is None:
-        raise HTTPException(status_code=404, detail="Project not found.")
+    project, _ = require_project_role(db, principal, project_id, min_role="maintainer")
 
     policy = db.scalar(
         select(SecurityPolicy).where(SecurityPolicy.project_id == project_id)
@@ -55,7 +56,7 @@ def update_project_policy(
         AuditLog(
             organization_id=project.organization_id,
             project_id=project.id,
-            actor="api",
+            actor=principal.email,
             action="policy.updated",
             resource_type="security_policy",
             resource_id=str(project.id),
