@@ -1,7 +1,11 @@
 .venv/
 .venv-jenkins/
 __pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
 .pytest_cache/
+app/.pytest_cache/
 .pip-audit-cache/
 .coverage
 coverage.xml
@@ -10,7 +14,10 @@ final-report-pass.txt
 final-report-fail.txt
 trivy-report.json
 trivy-report.txt
+trivy-results.sarif
 pip-audit-report.json
+sentinelci-result.json
+sentinelci-summary.md
 demo-safe-report.txt
 demo-failure-report.txt
 terraform/.terraform/
@@ -18,5 +25,11 @@ terraform/.terraform.lock.hcl
 terraform/terraform.tfstate
 terraform/terraform.tfstate.backup
 tools/jenkins/home/
+tools/jenkins/jenkins.war
 .vercel/
+app/dashboard/.vercel/
 .tools/
+sentinelci-local.db
+*.db-journal
+*.db-wal
+*.db-shm

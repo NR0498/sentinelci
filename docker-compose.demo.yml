@@ -1,4 +1,23 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: sentinelci-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sentinelci}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sentinelci}
+      POSTGRES_DB: ${POSTGRES_DB:-sentinelci}
+    ports:
+      - "5432:5432"
+    volumes:
+      - "sentinelci-postgres-data:/var/lib/postgresql/data"
+    networks:
+      - sentinelci-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sentinelci} -d ${POSTGRES_DB:-sentinelci}"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
   localstack:
     image: localstack/localstack:4.6.0
     container_name: sentinelci-localstack
@@ -8,6 +27,7 @@ services:
       S3_BUCKET: sentinelci-artifacts
       SNS_TOPIC_NAME: sentinelci-notifications
       SQS_QUEUE_NAME: sentinelci-events
+      SQS_DLQ_NAME: sentinelci-events-dlq
     ports:
       - "4566:4566"
     volumes:
@@ -30,9 +50,13 @@ services:
       args:
         REQUIREMENTS_FILE: requirements.txt
     depends_on:
+      postgres:
+        condition: service_healthy
       localstack:
         condition: service_healthy
     environment:
+      APP_ENV: local
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-sentinelci}:${POSTGRES_PASSWORD:-sentinelci}@postgres:5432/${POSTGRES_DB:-sentinelci}
       AWS_ENDPOINT_URL: http://localstack:4566
       AWS_DEFAULT_REGION: us-east-1
       AWS_ACCESS_KEY_ID: test
@@ -40,8 +64,20 @@ services:
       S3_BUCKET: sentinelci-artifacts
       SNS_TOPIC_ARN: arn:aws:sns:us-east-1:000000000000:sentinelci-notifications
       SQS_QUEUE_URL: http://localstack:4566/000000000000/sentinelci-events
+      SQS_DLQ_URL: http://localstack:4566/000000000000/sentinelci-events-dlq
     networks:
       - sentinelci-network
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=3)",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 15
 
   proxy:
     image: sentinelci-proxy:latest
@@ -50,15 +86,22 @@ services:
       context: .
       dockerfile: Dockerfile.proxy
     depends_on:
-      - app
+      app:
+        condition: service_healthy
     ports:
       - "8080:80"
     networks:
       - sentinelci-network
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
 
 networks:
   sentinelci-network:
     name: sentinelci-network
 
 volumes:
+  sentinelci-postgres-data:
   sentinelci-localstack-data:

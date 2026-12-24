@@ -1,137 +1,48 @@
 import argparse
 import json
 import os
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from xml.etree import ElementTree
 
+# Ensure repo root is importable when invoked directly as `python scripts/build_pipeline_result.py`.
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-WEIGHTS = {"critical": 20, "high": 10, "medium": 3, "low": 1}
-ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "unknown": 4}
-
-
-def read_json(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def normalize_finding(
-    source: str,
-    vulnerability_id: str,
-    package: str,
-    installed: str,
-    fixed: str,
-    severity: str,
-    title: str,
-    url: str = "",
-) -> dict[str, str]:
-    severity_name = severity.lower()
-    if severity_name not in ORDER:
-        severity_name = "unknown"
-    return {
-        "source": source,
-        "id": vulnerability_id,
-        "package": package,
-        "installed_version": installed,
-        "fixed_version": fixed or "Not available",
-        "severity": severity_name,
-        "title": title or "No advisory summary provided",
-        "url": url,
-        "action": (
-            f"Upgrade {package} to {fixed} or later."
-            if fixed
-            else f"Review or replace {package}; no fixed version was reported."
-        ),
-    }
-
-
-def parse_trivy(path: Path) -> list[dict[str, str]]:
-    payload = read_json(path)
-    findings = []
-    for result in payload.get("Results", []):
-        for item in result.get("Vulnerabilities") or []:
-            findings.append(
-                normalize_finding(
-                    "Trivy",
-                    item.get("VulnerabilityID", "Unknown"),
-                    item.get("PkgName", "Unknown"),
-                    item.get("InstalledVersion", "Unknown"),
-                    item.get("FixedVersion", ""),
-                    item.get("Severity", "UNKNOWN"),
-                    item.get("Title", ""),
-                    item.get("PrimaryURL", ""),
-                )
-            )
-    return findings
-
-
-def parse_pip_audit(path: Path) -> list[dict[str, str]]:
-    payload = read_json(path)
-    findings = []
-    for dependency in payload.get("dependencies", []):
-        for vulnerability in dependency.get("vulns", []):
-            fixes = vulnerability.get("fix_versions") or []
-            aliases = vulnerability.get("aliases") or []
-            findings.append(
-                normalize_finding(
-                    "pip-audit",
-                    vulnerability.get("id", "Unknown"),
-                    dependency.get("name", "Unknown"),
-                    dependency.get("version", "Unknown"),
-                    fixes[0] if fixes else "",
-                    vulnerability.get("severity", "HIGH"),
-                    vulnerability.get("description", ""),
-                    (
-                        f"https://osv.dev/vulnerability/{vulnerability.get('id')}"
-                        if vulnerability.get("id")
-                        else ""
-                    ),
-                )
-            )
-            if aliases:
-                findings[-1]["aliases"] = ", ".join(aliases)
-    return findings
-
-
-def parse_coverage(path: Path) -> float:
-    if not path.exists():
-        return 0.0
-    root = ElementTree.parse(path).getroot()
-    return round(float(root.attrib.get("line-rate", 0)) * 100, 1)
-
-
-def deduplicate(findings: list[dict[str, str]]) -> list[dict[str, str]]:
-    unique = {}
-    for finding in findings:
-        key = (finding["id"], finding["package"])
-        existing = unique.get(key)
-        if not existing or ORDER[finding["severity"]] < ORDER[existing["severity"]]:
-            unique[key] = finding
-    return sorted(
-        unique.values(),
-        key=lambda item: (ORDER[item["severity"]], item["package"], item["id"]),
-    )
+from sentinelci_core.gate import evaluate_gate  # noqa: E402
+from sentinelci_core.normalizer import (  # noqa: E402
+    build_sarif_report,
+    deduplicate_findings,
+    format_findings_table,
+    load_pip_audit_report,
+    load_trivy_report,
+    parse_coverage,
+)
 
 
 def build_result(args: argparse.Namespace) -> dict[str, Any]:
-    findings = deduplicate(
-        parse_trivy(Path(args.trivy)) + parse_pip_audit(Path(args.pip_audit))
-    )
-    counts = {severity: 0 for severity in ("critical", "high", "medium", "low")}
-    for finding in findings:
-        if finding["severity"] in counts:
-            counts[finding["severity"]] += 1
+    trivy_scan = load_trivy_report(Path(args.trivy))
+    pip_audit_scan = load_pip_audit_report(Path(args.pip_audit))
+    scanner_results = [trivy_scan, pip_audit_scan]
 
-    score = max(
-        100 - sum(counts[name] * WEIGHTS[name] for name in counts),
-        0,
+    findings = deduplicate_findings(trivy_scan.findings + pip_audit_scan.findings)
+    coverage_percent, coverage_found = parse_coverage(Path(args.coverage))
+
+    gate = evaluate_gate(
+        findings=findings,
+        scanner_results=scanner_results,
+        tests_status=os.getenv("TEST_STATUS", "passed"),
+        lint_status=os.getenv("LINT_STATUS", "passed"),
+        block_on_unknown=not getattr(args, "allow_unknown", False),
+        block_on_unfixed=getattr(args, "block_unfixed", False),
     )
-    status = "failed" if counts["critical"] or counts["high"] else "passed"
+
     repository = os.getenv("GITHUB_REPOSITORY", "NR0498/sentinelci")
     run_id = os.getenv("GITHUB_RUN_ID", "local")
     server_url = os.getenv("GITHUB_SERVER_URL", "https://github.com")
+
     return {
         "schema_version": 1,
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -156,22 +67,29 @@ def build_result(args: argparse.Namespace) -> dict[str, Any]:
                 if run_id != "local"
                 else ""
             ),
-            "status": status,
+            "status": gate["run_status"],
         },
         "quality": {
-            "coverage_percent": parse_coverage(Path(args.coverage)),
-            "tests_status": os.getenv("TEST_STATUS", "passed"),
-            "lint_status": os.getenv("LINT_STATUS", "passed"),
+            "coverage_percent": coverage_percent,
+            "coverage_available": coverage_found,
+            "tests_status": gate["tests_status"],
+            "lint_status": gate["lint_status"],
         },
         "security": {
-            "status": status,
-            "score": score,
-            "counts": counts,
+            "status": gate["security_status"],
+            "score": gate["score"],
+            "counts": gate["counts"],
+            "unknown_count": gate["unknown_count"],
+            "fixable_counts": gate["fixable_counts"],
+            "unfixed_counts": gate["unfixed_counts"],
+            "evidence_complete": gate["evidence_complete"],
+            "scanner_statuses": gate["scanner_statuses"],
             "total_findings": len(findings),
             "findings": findings,
             "gate": {
-                "passed": status == "passed",
-                "policy": "Block on any critical or high vulnerability.",
+                "passed": gate["passed"],
+                "policy": gate["policy"],
+                "reasons": gate["reasons"],
             },
         },
         "delivery": {
@@ -188,12 +106,18 @@ def build_result(args: argparse.Namespace) -> dict[str, Any]:
 def write_summary(result: dict[str, Any], path: Path) -> None:
     security = result["security"]
     run = result["run"]
+    gate = security["gate"]
     lines = [
         "# SentinelCI pipeline result",
         "",
-        f"- Status: **{security['status'].upper()}**",
+        f"- Pipeline status: **{run['status'].upper()}**",
+        f"- Security status: **{security['status'].upper()}**",
         f"- Security score: **{security['score']}/100**",
         f"- Coverage: **{result['quality']['coverage_percent']}%**",
+        (
+            f"- Quality checks: lint=`{result['quality']['lint_status']}`, "
+            f"tests=`{result['quality']['tests_status']}`"
+        ),
         f"- Branch: `{run['branch']}`",
         f"- Commit: `{run['commit']}`",
         (
@@ -201,16 +125,26 @@ def write_summary(result: dict[str, Any], path: Path) -> None:
             f"{security['counts']['critical']} critical, "
             f"{security['counts']['high']} high, "
             f"{security['counts']['medium']} medium, "
-            f"{security['counts']['low']} low"
+            f"{security['counts']['low']} low, "
+            f"{security.get('unknown_count', 0)} unknown"
         ),
-        "",
-        "## Actionable findings",
-        "",
     ]
+
+    unfixed_total = sum(security.get("unfixed_counts", {}).values())
+    if unfixed_total > 0:
+        lines.append(f"- Unfixed advisories reported separately: **{unfixed_total}**")
+
+    if gate.get("reasons"):
+        lines.extend(["", "## Release gate decisions", ""])
+        for reason in gate["reasons"]:
+            lines.append(f"- {reason}")
+
+    lines.extend(["", "## Actionable findings", ""])
     for finding in security["findings"][:10]:
         lines.append(
-            f"- **{finding['id']}** in `{finding['package']} "
-            f"{finding['installed_version']}`: {finding['action']}"
+            f"- **{finding['id']}** ({finding['severity'].upper()}) in "
+            f"`{finding['package']} {finding['installed_version']}`: "
+            f"{finding['action']}"
         )
     if not security["findings"]:
         lines.append("- No known vulnerabilities were reported.")
@@ -218,12 +152,34 @@ def write_summary(result: dict[str, Any], path: Path) -> None:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        description="Normalize raw scanner evidence and evaluate the SentinelCI release gate."
+    )
     parser.add_argument("--trivy", default="trivy-report.json")
     parser.add_argument("--pip-audit", default="pip-audit-report.json")
     parser.add_argument("--coverage", default="coverage.xml")
     parser.add_argument("--output", default="sentinelci-result.json")
     parser.add_argument("--summary", default="sentinelci-summary.md")
+    parser.add_argument(
+        "--sarif",
+        default="",
+        help="Optional output path for normalized SARIF 2.1.0 findings.",
+    )
+    parser.add_argument(
+        "--table",
+        default="",
+        help="Optional output path for a plain-text findings table.",
+    )
+    parser.add_argument(
+        "--allow-unknown",
+        action="store_true",
+        help="Do not block the release gate on unrated ('unknown') advisories.",
+    )
+    parser.add_argument(
+        "--block-unfixed",
+        action="store_true",
+        help="Also block the release gate on unfixed critical/high advisories.",
+    )
     return parser.parse_args()
 
 
@@ -235,6 +191,18 @@ def main() -> int:
         encoding="utf-8",
     )
     write_summary(result, Path(args.summary))
+
+    if args.sarif:
+        sarif_payload = build_sarif_report(result["security"]["findings"])
+        Path(args.sarif).write_text(
+            json.dumps(sarif_payload, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    if args.table:
+        table_text = format_findings_table(result["security"]["findings"])
+        Path(args.table).write_text(table_text, encoding="utf-8")
+
     print(json.dumps(result, indent=2))
     return 0
 

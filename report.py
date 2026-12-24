@@ -3,8 +3,12 @@ import json
 from pathlib import Path
 from typing import Any
 
-
-SEVERITY_ORDER = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")
+from sentinelci_core.normalizer import deduplicate_findings, parse_trivy_payload
+from sentinelci_core.scoring import (
+    ALL_SEVERITIES,
+    calculate_score,
+    empty_counts,
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -35,38 +39,23 @@ def parse_args() -> argparse.Namespace:
 def load_report(report_path: Path) -> dict[str, Any]:
     if not report_path.exists():
         raise FileNotFoundError(f"{report_path} not found")
-    return json.loads(report_path.read_text(encoding="utf-8"))
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict) or not isinstance(payload.get("Results"), list):
+        raise ValueError(f"Invalid Trivy JSON structure in {report_path}")
+    return payload
 
 
 def summarize_vulnerabilities(
     payload: dict[str, Any],
-) -> tuple[dict[str, int], list[dict[str, str]]]:
-    counts = {severity: 0 for severity in SEVERITY_ORDER}
-    findings: list[dict[str, str]] = []
-
-    for result in payload.get("Results", []):
-        target = result.get("Target", "unknown-target")
-        for vulnerability in result.get("Vulnerabilities") or []:
-            severity = vulnerability.get("Severity", "UNKNOWN").upper()
-            counts[severity] = counts.get(severity, 0) + 1
-            findings.append(
-                {
-                    "target": target,
-                    "package": vulnerability.get("PkgName", "unknown-package"),
-                    "installed": vulnerability.get("InstalledVersion", "unknown"),
-                    "fixed": vulnerability.get("FixedVersion", "not-available"),
-                    "severity": severity,
-                    "id": vulnerability.get("VulnerabilityID", "unknown-id"),
-                    "title": (
-                        vulnerability.get("Title")
-                        or vulnerability.get("PrimaryURL", "")
-                    ),
-                }
-            )
-
-    findings.sort(
-        key=lambda item: (SEVERITY_ORDER.index(item["severity"]), item["package"])
-    )
+) -> tuple[dict[str, int], list[dict[str, Any]]]:
+    findings = deduplicate_findings(parse_trivy_payload(payload))
+    counts = empty_counts(include_unknown=True)
+    for finding in findings:
+        severity = finding["severity"]
+        if severity in ALL_SEVERITIES:
+            counts[severity] += 1
+        else:
+            counts["unknown"] += 1
     return counts, findings
 
 
@@ -75,9 +64,7 @@ def build_reason(critical: int, high: int) -> str:
         return "Critical vulnerabilities detected in the container image."
     if high > 0:
         return "High severity vulnerabilities detected in the container image."
-    return (
-        "No high or critical vulnerabilities detected in the image scan."
-    )
+    return "No high or critical vulnerabilities detected in the image scan."
 
 
 def build_suggestions(critical: int, high: int) -> list[str]:
@@ -96,26 +83,32 @@ def build_suggestions(critical: int, high: int) -> list[str]:
     return suggestions
 
 
-def format_findings(findings: list[dict[str, str]], limit: int = 5) -> str:
+def format_findings(findings: list[dict[str, Any]], limit: int = 5) -> str:
     if not findings:
         return "None"
 
     lines = []
     for item in findings[:limit]:
         lines.append(
-            "- [{severity}] {package} {installed} | fix: {fixed} | id: {id}".format(**item)
+            "- [{severity}] {package} {installed_version} | fix: {fixed_version} | id: {id}".format(
+                severity=item["severity"].upper(),
+                package=item["package"],
+                installed_version=item["installed_version"],
+                fixed_version=item["fixed_version"],
+                id=item["id"],
+            )
         )
     return "\n".join(lines)
 
 
 def generate_report(payload: dict[str, Any], label: str) -> tuple[str, bool]:
     counts, findings = summarize_vulnerabilities(payload)
-    critical = counts.get("CRITICAL", 0)
-    high = counts.get("HIGH", 0)
-    medium = counts.get("MEDIUM", 0)
-    low = counts.get("LOW", 0)
+    critical = counts.get("critical", 0)
+    high = counts.get("high", 0)
+    medium = counts.get("medium", 0)
+    low = counts.get("low", 0)
 
-    score = max(100 - (critical * 10 + high * 5), 0)
+    score = calculate_score(counts)
     passed = critical == 0 and high == 0
     status = "PASS" if passed else "FAIL"
     reason = build_reason(critical, high)
@@ -155,14 +148,14 @@ def main() -> int:
 
     try:
         payload = load_report(Path(args.input))
+        report, passed = generate_report(payload, args.label)
     except FileNotFoundError as exc:
         print(exc)
         return 1
-    except json.JSONDecodeError as exc:
-        print(f"Invalid JSON in {args.input}: {exc}")
+    except (json.JSONDecodeError, ValueError) as exc:
+        print(f"Invalid Trivy report in {args.input}: {exc}")
         return 1
 
-    report, passed = generate_report(payload, args.label)
     Path(args.output).write_text(f"{report}\n", encoding="utf-8")
     print(report)
 

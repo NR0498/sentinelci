@@ -15,7 +15,7 @@ pipeline {
         string(
             name: 'IMAGE_TAG',
             defaultValue: 'v1',
-            description: 'Docker tag to display in Jenkins and Docker screenshots.'
+            description: 'Docker tag (alphanumeric, ., _, -; max 64 chars).'
         )
         booleanParam(
             name: 'AUTO_DEPLOY',
@@ -38,16 +38,31 @@ pipeline {
             }
         }
 
-        stage('Stage 2 - Select Demo Profile') {
+        stage('Stage 2 - Validate And Select Demo Profile') {
             steps {
                 script {
-                    if (params.DEPENDENCY_PROFILE == 'vulnerable') {
-                        env.REQUIREMENTS_FILE = 'app/requirements-vulnerable.txt'
-                        env.REQUIREMENTS_NAME = 'requirements-vulnerable.txt'
+                    def profile = (params.DEPENDENCY_PROFILE ?: '').trim()
+                    if (!(profile in ['safe', 'vulnerable'])) {
+                        error("Invalid DEPENDENCY_PROFILE: ${profile}")
+                    }
+
+                    def tag = (params.IMAGE_TAG ?: '').trim()
+                    if (!(tag ==~ /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/)) {
+                        error("Invalid IMAGE_TAG '${tag}'. Must match ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\$")
+                    }
+
+                    env.VALIDATED_PROFILE = profile
+                    env.VALIDATED_IMAGE_TAG = tag
+                    env.LINT_STATUS = 'failed'
+                    env.TEST_STATUS = 'failed'
+
+                    if (profile == 'vulnerable') {
+                        env.REQUIREMENTS_FILE = 'requirements/vulnerable.txt'
+                        env.DOCKER_REQUIREMENTS_FILE = 'vulnerable.txt'
                         env.REPORT_LABEL = 'DEMO FAILURE'
                     } else {
-                        env.REQUIREMENTS_FILE = 'app/requirements.txt'
-                        env.REQUIREMENTS_NAME = 'requirements.txt'
+                        env.REQUIREMENTS_FILE = 'requirements/base.txt'
+                        env.DOCKER_REQUIREMENTS_FILE = 'base.txt'
                         env.REPORT_LABEL = 'DEMO SUCCESS'
                     }
 
@@ -55,8 +70,8 @@ pipeline {
                         ? sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim()
                         : bat(script: '@for /f %%i in (\'git rev-parse --short=7 HEAD\') do @echo %%i', returnStdout: true).trim()
                 }
-                echo "Selected dependency profile: ${params.DEPENDENCY_PROFILE}"
-                echo "Docker image tags: ${params.IMAGE_TAG}, latest, sha-${env.SHORT_SHA}"
+                echo "Selected dependency profile: ${env.VALIDATED_PROFILE}"
+                echo "Docker image tags: ${env.VALIDATED_IMAGE_TAG}, latest, sha-${env.SHORT_SHA}"
             }
         }
 
@@ -66,11 +81,15 @@ pipeline {
                 script {
                     if (isUnix()) {
                         sh '''
+                            set -eu
                             rm -rf "${VENV_DIR}"
                             python3 -m venv "${VENV_DIR}"
                             . "${VENV_DIR}/bin/activate"
                             python -m pip install --upgrade pip setuptools wheel
-                            python -m pip install -r "${REQUIREMENTS_FILE}" pip-audit
+                            python -m pip install -r requirements/dev.txt
+                            if [ "${VALIDATED_PROFILE}" = "vulnerable" ]; then
+                                python -m pip install -r requirements/vulnerable.txt
+                            fi
                         '''
                     } else {
                         bat '''
@@ -78,7 +97,8 @@ pipeline {
                             py -3 -m venv "%VENV_DIR%"
                             call "%VENV_DIR%\\Scripts\\activate"
                             python -m pip install --upgrade pip setuptools wheel
-                            python -m pip install -r "%REQUIREMENTS_FILE%" pip-audit
+                            python -m pip install -r requirements\\dev.txt
+                            if "%VALIDATED_PROFILE%"=="vulnerable" python -m pip install -r requirements\\vulnerable.txt
                         '''
                     }
                 }
@@ -92,14 +112,15 @@ pipeline {
                     if (isUnix()) {
                         sh '''
                             . "${VENV_DIR}/bin/activate"
-                            python -m flake8 --jobs=1 app report.py scripts/verify_localstack.py
+                            python -m flake8 --jobs=1 app sentinelci_core report.py scripts/verify_localstack.py scripts/build_pipeline_result.py scripts/discord_notify.py
                         '''
                     } else {
                         bat '''
                             call "%VENV_DIR%\\Scripts\\activate"
-                            python -m flake8 --jobs=1 app report.py scripts/verify_localstack.py
+                            python -m flake8 --jobs=1 app sentinelci_core report.py scripts/verify_localstack.py scripts/build_pipeline_result.py scripts/discord_notify.py
                         '''
                     }
+                    env.LINT_STATUS = 'passed'
                 }
             }
         }
@@ -111,14 +132,15 @@ pipeline {
                     if (isUnix()) {
                         sh '''
                             . "${VENV_DIR}/bin/activate"
-                            python -m pytest --cov=app --cov-report=term-missing --cov-report=xml app
+                            python -m pytest --cov=app --cov=sentinelci_core --cov-report=term-missing --cov-report=xml app
                         '''
                     } else {
                         bat '''
                             call "%VENV_DIR%\\Scripts\\activate"
-                            python -m pytest --cov=app --cov-report=term-missing --cov-report=xml app
+                            python -m pytest --cov=app --cov=sentinelci_core --cov-report=term-missing --cov-report=xml app
                         '''
                     }
+                    env.TEST_STATUS = 'passed'
                 }
             }
         }
@@ -131,29 +153,13 @@ pipeline {
                         sh '''
                             . "${VENV_DIR}/bin/activate"
                             python -m pip_audit -r "${REQUIREMENTS_FILE}" --format json --output pip-audit-report.json || true
-                            python - <<'PY'
-import json
-from pathlib import Path
-report = json.loads(Path("pip-audit-report.json").read_text())
-findings = [
-    (dep["name"], dep["version"], vuln["id"])
-    for dep in report.get("dependencies", [])
-    for vuln in dep.get("vulns", [])
-]
-if findings:
-    print("Dependency audit findings:")
-    for name, version, vuln_id in findings[:10]:
-        print(f"- {name} {version}: {vuln_id}")
-else:
-    print("Dependency audit passed with no known vulnerabilities.")
-PY
+                            test -s pip-audit-report.json
                         '''
                     } else {
                         bat '''
                             call "%VENV_DIR%\\Scripts\\activate"
                             python -m pip_audit -r "%REQUIREMENTS_FILE%" --format json --output pip-audit-report.json
-                            if errorlevel 1 echo pip-audit reported vulnerabilities and the pipeline will continue to the image scan.
-                            python -c "import json, pathlib; report=json.loads(pathlib.Path('pip-audit-report.json').read_text()); findings=[(dep['name'], dep['version'], vuln['id']) for dep in report.get('dependencies', []) for vuln in dep.get('vulns', [])]; print('Dependency audit findings:' if findings else 'Dependency audit passed with no known vulnerabilities.'); [print(f'- {name} {version}: {vuln_id}') for name, version, vuln_id in findings[:10]]"
+                            if not exist pip-audit-report.json exit /b 1
                             exit /b 0
                         '''
                     }
@@ -168,15 +174,15 @@ PY
                     if (isUnix()) {
                         sh '''
                             docker build \
-                              --build-arg REQUIREMENTS_FILE="${REQUIREMENTS_NAME}" \
-                              -t "${APP_IMAGE_NAME}:${IMAGE_TAG}" \
+                              --build-arg REQUIREMENTS_FILE="${DOCKER_REQUIREMENTS_FILE}" \
+                              -t "${APP_IMAGE_NAME}:${VALIDATED_IMAGE_TAG}" \
                               -t "${APP_IMAGE_NAME}:latest" \
                               -t "${APP_IMAGE_NAME}:sha-${SHORT_SHA}" \
                               .
                         '''
                     } else {
                         bat '''
-                            docker build --build-arg REQUIREMENTS_FILE=%REQUIREMENTS_NAME% -t %APP_IMAGE_NAME%:%IMAGE_TAG% -t %APP_IMAGE_NAME%:latest -t %APP_IMAGE_NAME%:sha-%SHORT_SHA% .
+                            docker build --build-arg REQUIREMENTS_FILE=%DOCKER_REQUIREMENTS_FILE% -t %APP_IMAGE_NAME%:%VALIDATED_IMAGE_TAG% -t %APP_IMAGE_NAME%:latest -t %APP_IMAGE_NAME%:sha-%SHORT_SHA% .
                         '''
                     }
                 }
@@ -191,7 +197,7 @@ PY
                         sh '''
                             docker build \
                               -f Dockerfile.proxy \
-                              -t "${PROXY_IMAGE_NAME}:${IMAGE_TAG}" \
+                              -t "${PROXY_IMAGE_NAME}:${VALIDATED_IMAGE_TAG}" \
                               -t "${PROXY_IMAGE_NAME}:latest" \
                               -t "${PROXY_IMAGE_NAME}:sha-${SHORT_SHA}" \
                               .
@@ -199,7 +205,7 @@ PY
                         '''
                     } else {
                         bat '''
-                            docker build -f Dockerfile.proxy -t %PROXY_IMAGE_NAME%:%IMAGE_TAG% -t %PROXY_IMAGE_NAME%:latest -t %PROXY_IMAGE_NAME%:sha-%SHORT_SHA% .
+                            docker build -f Dockerfile.proxy -t %PROXY_IMAGE_NAME%:%VALIDATED_IMAGE_TAG% -t %PROXY_IMAGE_NAME%:latest -t %PROXY_IMAGE_NAME%:sha-%SHORT_SHA% .
                             docker image ls
                         '''
                     }
@@ -207,44 +213,49 @@ PY
             }
         }
 
-        stage('Stage 9 - Run Trivy Scan') {
+        stage('Stage 9 - Run Trivy Scan (OS + Libraries, Single Pass)') {
             steps {
-                echo 'Scanning application image with Trivy in table and JSON formats'
+                echo 'Scanning application image with Trivy (JSON)'
                 script {
                     if (isUnix()) {
                         sh '''
-                            trivy image --format table --severity HIGH,CRITICAL --ignore-unfixed -o trivy-report.txt "${APP_IMAGE_NAME}:${IMAGE_TAG}"
-                            trivy image --format json --severity HIGH,CRITICAL --ignore-unfixed -o trivy-report.json "${APP_IMAGE_NAME}:${IMAGE_TAG}"
-                            cat trivy-report.txt
+                            trivy image --format json --vuln-type os,library --severity CRITICAL,HIGH,MEDIUM,LOW -o trivy-report.json "${APP_IMAGE_NAME}:${VALIDATED_IMAGE_TAG}"
                         '''
                     } else {
                         bat '''
-                            trivy image --format table --severity HIGH,CRITICAL --ignore-unfixed -o trivy-report.txt %APP_IMAGE_NAME%:%IMAGE_TAG%
-                            trivy image --format json --severity HIGH,CRITICAL --ignore-unfixed -o trivy-report.json %APP_IMAGE_NAME%:%IMAGE_TAG%
-                            type trivy-report.txt
+                            trivy image --format json --vuln-type os,library --severity CRITICAL,HIGH,MEDIUM,LOW -o trivy-report.json %APP_IMAGE_NAME%:%VALIDATED_IMAGE_TAG%
                         '''
                     }
                 }
             }
         }
 
-        stage('Stage 10 - Generate Security Report') {
+        stage('Stage 10 - Normalize Evidence & Enforce Fail-Closed Gate') {
             steps {
-                echo 'Generating the SentinelCI formatted security report'
+                echo 'Generating unified SentinelCI reports and enforcing fail-closed gate'
                 script {
                     if (isUnix()) {
                         sh '''
                             . "${VENV_DIR}/bin/activate"
-                            python report.py \
-                              --input trivy-report.json \
-                              --output final-report.txt \
-                              --label "${REPORT_LABEL}" \
-                              --fail-on-vulns
+                            python report.py --input trivy-report.json --output final-report.txt --label "${REPORT_LABEL}"
+                            python scripts/build_pipeline_result.py \
+                              --trivy trivy-report.json \
+                              --pip-audit pip-audit-report.json \
+                              --coverage coverage.xml \
+                              --output sentinelci-result.json \
+                              --summary sentinelci-summary.md \
+                              --sarif trivy-results.sarif \
+                              --table trivy-report.txt
+                            cat trivy-report.txt
+                            python -c "import json; r=json.load(open('sentinelci-result.json')); assert r['security']['gate']['passed'], r['security']['gate']['reasons']"
                         '''
                     } else {
                         bat '''
                             call "%VENV_DIR%\\Scripts\\activate"
-                            python report.py --input trivy-report.json --output final-report.txt --label "%REPORT_LABEL%" --fail-on-vulns
+                            python report.py --input trivy-report.json --output final-report.txt --label "%REPORT_LABEL%"
+                            python scripts/build_pipeline_result.py --trivy trivy-report.json --pip-audit pip-audit-report.json --coverage coverage.xml --output sentinelci-result.json --summary sentinelci-summary.md --sarif trivy-results.sarif --table trivy-report.txt
+                            type trivy-report.txt
+                            python -c "import json; r=json.load(open('sentinelci-result.json')); assert r['security']['gate']['passed'], r['security']['gate']['reasons']"
                         '''
                     }
                 }
@@ -255,24 +266,25 @@ PY
             when {
                 allOf {
                     expression { params.AUTO_DEPLOY }
-                    expression { params.DEPENDENCY_PROFILE == 'safe' }
+                    expression { env.VALIDATED_PROFILE == 'safe' }
                 }
             }
             steps {
-                echo 'Starting the multi-container demo stack'
+                echo 'Starting and verifying the multi-container demo stack'
                 script {
                     if (isUnix()) {
                         sh '''
-                            docker compose -f docker-compose.demo.yml up -d
+                            docker compose -f docker-compose.demo.yml up -d --wait
                             docker compose -f docker-compose.demo.yml ps
                             . "${VENV_DIR}/bin/activate"
-                            python scripts/verify_localstack.py
+                            python scripts/verify_localstack.py final-report.txt
                         '''
                     } else {
                         bat '''
-                            docker compose -f docker-compose.demo.yml up -d
+                            docker compose -f docker-compose.demo.yml up -d --wait
                             docker compose -f docker-compose.demo.yml ps
-                            powershell -ExecutionPolicy Bypass -File scripts\\verify-localstack.ps1
+                            call "%VENV_DIR%\\Scripts\\activate"
+                            python scripts/verify_localstack.py final-report.txt
                         '''
                     }
                 }
@@ -282,7 +294,7 @@ PY
 
     post {
         always {
-            archiveArtifacts artifacts: 'final-report.txt,trivy-report.txt,trivy-report.json,pip-audit-report.json,coverage.xml', allowEmptyArchive: true
+            archiveArtifacts artifacts: 'final-report.txt,trivy-report.txt,trivy-report.json,trivy-results.sarif,pip-audit-report.json,coverage.xml,sentinelci-result.json,sentinelci-summary.md', allowEmptyArchive: true
         }
     }
 }

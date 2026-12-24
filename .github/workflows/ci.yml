@@ -16,7 +16,7 @@ on:
           - safe
           - vulnerable
       image_tag:
-        description: "Docker image tag for demo screenshots."
+        description: "Docker image tag for demo screenshots (alphanumeric, ., _, -)."
         required: true
         default: v1
         type: string
@@ -41,26 +41,44 @@ jobs:
 
     steps:
       - name: Stage 1 - Checkout Source
-        uses: actions/checkout@v6
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
-      - name: Stage 2 - Select Demo Profile And Tags
+      - name: Stage 2 - Select And Validate Demo Profile And Tags
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PROFILE: ${{ github.event.inputs.dependency_profile }}
+          INPUT_IMAGE_TAG: ${{ github.event.inputs.image_tag }}
+          INPUT_AUTO_DEPLOY: ${{ github.event.inputs.auto_deploy }}
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            PROFILE="${{ github.event.inputs.dependency_profile }}"
-            IMAGE_TAG_INPUT="${{ github.event.inputs.image_tag }}"
-            AUTO_DEPLOY_INPUT="${{ github.event.inputs.auto_deploy }}"
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            PROFILE="${INPUT_PROFILE}"
+            IMAGE_TAG_INPUT="${INPUT_IMAGE_TAG}"
+            AUTO_DEPLOY_INPUT="${INPUT_AUTO_DEPLOY}"
           else
             PROFILE="safe"
             IMAGE_TAG_INPUT="v1"
             AUTO_DEPLOY_INPUT="false"
           fi
 
+          if [[ ! "${PROFILE}" =~ ^(safe|vulnerable)$ ]]; then
+            echo "::error::Invalid dependency_profile value: ${PROFILE}"
+            exit 1
+          fi
+
+          if [[ ! "${IMAGE_TAG_INPUT}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$ ]]; then
+            echo "::error::Invalid image_tag value. Allowed pattern: ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$"
+            exit 1
+          fi
+
           if [[ "${PROFILE}" == "vulnerable" ]]; then
-            echo "REQUIREMENTS_FILE=app/requirements-vulnerable.txt" >> "$GITHUB_ENV"
+            echo "REQUIREMENTS_FILE=requirements/vulnerable.txt" >> "$GITHUB_ENV"
+            echo "DOCKER_REQUIREMENTS_FILE=vulnerable.txt" >> "$GITHUB_ENV"
             echo "REPORT_LABEL=DEMO FAILURE" >> "$GITHUB_ENV"
           else
-            echo "REQUIREMENTS_FILE=app/requirements.txt" >> "$GITHUB_ENV"
+            echo "REQUIREMENTS_FILE=requirements/base.txt" >> "$GITHUB_ENV"
+            echo "DOCKER_REQUIREMENTS_FILE=base.txt" >> "$GITHUB_ENV"
             echo "REPORT_LABEL=DEMO SUCCESS" >> "$GITHUB_ENV"
           fi
 
@@ -73,33 +91,57 @@ jobs:
           echo "Image tags: ${IMAGE_TAG_INPUT}, latest, sha-${SHORT_SHA}"
 
       - name: Stage 3 - Set Up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v6
         with:
           python-version: "3.11"
 
       - name: Stage 4 - Install Dependencies
+        shell: bash
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip setuptools wheel
-          python -m pip install -r "${REQUIREMENTS_FILE}" pip-audit
+          python -m pip install -r requirements/dev.txt
+          if [[ "${DEPENDENCY_PROFILE}" == "vulnerable" ]]; then
+            python -m pip install -r requirements/vulnerable.txt
+          fi
 
       - name: Stage 5 - Lint Application
         id: lint
         run: >-
-          python -m flake8 --jobs=1 app report.py scripts/verify_localstack.py
-          scripts/build_pipeline_result.py scripts/discord_notify.py
+          python -m flake8 --jobs=1 app sentinelci_core alembic report.py
+          scripts/verify_localstack.py scripts/build_pipeline_result.py
+          scripts/discord_notify.py
 
-      - name: Stage 6 - Run Test Suite With Coverage
+      - name: Stage 6 - Verify Alembic Migrations And Run Test Suite With Coverage
         id: tests
-        run: python -m pytest --cov=app --cov-report=term-missing --cov-report=xml app
+        shell: bash
+        run: |
+          set -euo pipefail
+          DATABASE_URL="sqlite:///./ci-migration-check.db" alembic upgrade head
+          DATABASE_URL="sqlite:///./ci-migration-check.db" alembic downgrade base
+          DATABASE_URL="sqlite:///./ci-migration-check.db" alembic upgrade head
+          rm -f ci-migration-check.db
+          python -m pytest --cov=app --cov=sentinelci_core --cov-report=term-missing --cov-report=xml app
 
       - name: Stage 7 - Audit Python Dependencies
+        shell: bash
         run: |
-          python -m pip_audit -r "${REQUIREMENTS_FILE}" --format json --output pip-audit-report.json || true
+          set -euo pipefail
+          set +e
+          python -m pip_audit -r "${REQUIREMENTS_FILE}" --format json --output pip-audit-report.json
+          AUDIT_EXIT=$?
+          set -e
+
+          if [[ ! -s pip-audit-report.json ]]; then
+            echo "::error::pip-audit failed to produce pip-audit-report.json (exit ${AUDIT_EXIT})."
+            exit 1
+          fi
+
           python - <<'PY'
           import json
           from pathlib import Path
 
-          report = json.loads(Path("pip-audit-report.json").read_text())
+          report = json.loads(Path("pip-audit-report.json").read_text(encoding="utf-8"))
           findings = [
               (dep["name"], dep["version"], vuln["id"])
               for dep in report.get("dependencies", [])
@@ -114,16 +156,20 @@ jobs:
           PY
 
       - name: Stage 8 - Build Application Image
+        shell: bash
         run: |
+          set -euo pipefail
           docker build \
-            --build-arg REQUIREMENTS_FILE="$(basename "${REQUIREMENTS_FILE}")" \
+            --build-arg REQUIREMENTS_FILE="${DOCKER_REQUIREMENTS_FILE}" \
             -t "${APP_IMAGE_NAME}:${IMAGE_TAG}" \
             -t "${APP_IMAGE_NAME}:latest" \
             -t "${APP_IMAGE_NAME}:sha-${SHORT_SHA}" \
             .
 
       - name: Stage 9 - Build Proxy Image
+        shell: bash
         run: |
+          set -euo pipefail
           docker build \
             -f Dockerfile.proxy \
             -t "${PROXY_IMAGE_NAME}:${IMAGE_TAG}" \
@@ -132,90 +178,72 @@ jobs:
             .
           docker image ls | grep sentinelci
 
-      - name: Stage 10 - Trivy Scan App Image (Table)
-        uses: aquasecurity/trivy-action@v0.35.0
-        with:
-          image-ref: ${{ env.APP_IMAGE_NAME }}:${{ env.IMAGE_TAG }}
-          format: table
-          output: trivy-report.txt
-          vuln-type: library
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "0"
-
-      - name: Stage 11 - Trivy Scan App Image (JSON)
-        uses: aquasecurity/trivy-action@v0.35.0
+      - name: Stage 10 - Trivy Scan App Image (OS + Libraries, Single Pass)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
         with:
           image-ref: ${{ env.APP_IMAGE_NAME }}:${{ env.IMAGE_TAG }}
           format: json
           output: trivy-report.json
-          vuln-type: library
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH,MEDIUM,LOW
           exit-code: "0"
 
-      - name: Stage 12 - Trivy Scan App Image (SARIF)
-        uses: aquasecurity/trivy-action@v0.35.0
-        with:
-          image-ref: ${{ env.APP_IMAGE_NAME }}:${{ env.IMAGE_TAG }}
-          format: sarif
-          output: trivy-results.sarif
-          vuln-type: library
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "0"
-
-      - name: Stage 13 - Publish Findings To GitHub Security
-        uses: github/codeql-action/upload-sarif@v4
-        with:
-          sarif_file: trivy-results.sarif
-
-      - name: Stage 14 - Display Trivy Findings
-        shell: bash
-        run: |
-          echo "===== Trivy Table Report ====="
-          cat trivy-report.txt
-
-      - name: Stage 15 - Generate Human-Readable Report
+      - name: Stage 11 - Generate Human-Readable Report
+        if: hashFiles('trivy-report.json') != ''
         run: |
           python report.py \
             --input trivy-report.json \
             --output final-report.txt \
             --label "${REPORT_LABEL}"
 
-      - name: Stage 16 - Build Trusted Pipeline Result
+      - name: Stage 12 - Build Trusted Pipeline Result, Table & SARIF
         id: trusted-result
         if: always()
         shell: bash
+        env:
+          TEST_STATUS: ${{ steps.tests.outcome }}
+          LINT_STATUS: ${{ steps.lint.outcome }}
         run: |
-          export TEST_STATUS="${{ steps.tests.outcome || 'passed' }}"
-          export LINT_STATUS="${{ steps.lint.outcome || 'passed' }}"
+          set -euo pipefail
           python scripts/build_pipeline_result.py \
             --trivy trivy-report.json \
             --pip-audit pip-audit-report.json \
             --coverage coverage.xml \
             --output sentinelci-result.json \
-            --summary sentinelci-summary.md
+            --summary sentinelci-summary.md \
+            --sarif trivy-results.sarif \
+            --table trivy-report.txt
+          echo "===== Normalized Findings Table ====="
+          cat trivy-report.txt
           cat sentinelci-summary.md >> "$GITHUB_STEP_SUMMARY"
-          STATUS="$(python -c "import json; print(json.load(open('sentinelci-result.json'))['security']['status'])")"
-          echo "status=${STATUS}" >> "$GITHUB_OUTPUT"
+          GATE_PASSED="$(python -c "import json; print(str(json.load(open('sentinelci-result.json'))['security']['gate']['passed']).lower())")"
+          echo "gate_passed=${GATE_PASSED}" >> "$GITHUB_OUTPUT"
 
-      - name: Stage 17 - Notify Discord
-        if: always()
+      - name: Stage 13 - Publish Findings To GitHub Security
+        if: always() && hashFiles('trivy-results.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-results.sarif
+
+      - name: Stage 14 - Notify Discord
+        if: always() && hashFiles('sentinelci-result.json') != ''
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: python scripts/discord_notify.py --result sentinelci-result.json
 
-      - name: Stage 18 - Auto Deploy Demo Stack
-        if: ${{ steps.trusted-result.outputs.status == 'passed' && env.DEPENDENCY_PROFILE == 'safe' && env.AUTO_DEPLOY == 'true' }}
+      - name: Stage 15 - Auto Deploy And Verify LocalStack Demo Stack
+        if: ${{ steps.trusted-result.outputs.gate_passed == 'true' && env.DEPENDENCY_PROFILE == 'safe' && env.AUTO_DEPLOY == 'true' }}
+        shell: bash
         run: |
-          docker compose -f docker-compose.demo.yml up -d
+          set -euo pipefail
+          trap 'docker compose -f docker-compose.demo.yml down -v' EXIT
+          docker compose -f docker-compose.demo.yml up -d --wait
           docker compose -f docker-compose.demo.yml ps
-          python scripts/verify_localstack.py
+          python scripts/verify_localstack.py final-report.txt
 
-      - name: Stage 19 - Upload Pipeline Evidence
+      - name: Stage 16 - Upload Pipeline Evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@65c4c4a1dddf5ad8a104f3c4b61b5b5898f2c82e # v4.6.0
         with:
           name: sentinelci-${{ env.DEPENDENCY_PROFILE }}-${{ env.IMAGE_TAG }}-reports
           if-no-files-found: ignore
@@ -229,14 +257,25 @@ jobs:
             sentinelci-result.json
             sentinelci-summary.md
 
-      - name: Stage 20 - Enforce Security Gate
+      - name: Stage 17 - Enforce Fail-Closed Security Gate
         if: always()
         shell: bash
         run: |
+          set -euo pipefail
           python - <<'PY'
           import json
-          result = json.load(open("sentinelci-result.json"))
-          if not result["security"]["gate"]["passed"]:
-              raise SystemExit("Security gate blocked the pipeline.")
-          print("Security gate passed.")
+          from pathlib import Path
+
+          result_path = Path("sentinelci-result.json")
+          if not result_path.exists():
+              raise SystemExit("Fail-closed gate blocked: sentinelci-result.json missing.")
+
+          result = json.loads(result_path.read_text(encoding="utf-8"))
+          gate = result.get("security", {}).get("gate", {})
+          if not gate.get("passed", False):
+              print("Release gate blocked the pipeline:")
+              for reason in gate.get("reasons", []):
+                  print(f"- {reason}")
+              raise SystemExit(1)
+          print("Release gate passed.")
           PY
