@@ -247,7 +247,7 @@ jobs:
 
       - name: Stage 16 - Upload Pipeline Evidence
         if: always()
-        uses: actions/upload-artifact@65c4c4a1dddf5ad8a104f3c4b61b5b5898f2c82e # v4.6.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sentinelci-${{ env.DEPENDENCY_PROFILE }}-${{ env.IMAGE_TAG }}-reports
           if-no-files-found: ignore
