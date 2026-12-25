@@ -116,25 +116,45 @@ This runs `flake8` linting, `node --check app/dashboard/app.js`, and all 82 `pyt
 
 ---
 
-## 4. Deploying Option B to the Cloud (Free / Starter Tier)
+## 4. Deploying Option B to the Cloud — 100% Free ($0/mo, No Blueprints, No Credit Card)
 
-### Option B1: Render Blueprint (Recommended — 1-Click API + Managed Postgres)
-1. Push this branch to your GitHub repository.
-2. Go to [Render Dashboard](https://dashboard.render.com/) -> **New +** -> **Blueprint**.
-3. Select your GitHub repository — Render automatically detects `render.yaml` and provisions:
-   - `sentinelci-control-plane` (Docker web service with `/readyz` healthcheck, `STORAGE_BACKEND=local`, `SENTINELCI_AUTO_SEED_DEMO=true`, auto-generated `SENTINELCI_JWT_SECRET`, `SENTINELCI_KMS_MASTER_KEY`, `SENTINELCI_WORKER_TOKEN`, `SENTINELCI_METRICS_TOKEN`, and `SENTINELCI_KMS_KEY_ID=kms-v1`).
-   - `sentinelci-postgres` (Managed PostgreSQL database auto-wired to `DATABASE_URL`).
-4. Once deployed (e.g., `https://sentinelci-control-plane.onrender.com`), open:
-   - Direct live app: `https://sentinelci-control-plane.onrender.com/dashboard`
-   - Or connect your Vercel frontend to it via URL query param:
-     `https://dashboard-sooty-six-33.vercel.app/?api=https://sentinelci-control-plane.onrender.com`
-   - Or paste the Render URL into the **Control plane URL** field inside the **Sign in** dialog on Vercel.
+> **Why not Render Blueprints?** Render Blueprint sync (`render.yaml`) requires a paid plan. Every option below is **$0/month** with no Blueprints required.
 
-### Option B2: Railway (`railway.toml`)
-1. Go to [Railway](https://railway.app/) -> **New Project** -> **Deploy from GitHub repo**.
-2. Add a **PostgreSQL** service in the same project (`DATABASE_URL` is auto-normalized to `postgresql+psycopg://` by `app/db/session.py`).
-3. Set environment variables:
+### Option B1: Vercel Full-Stack FastAPI + Supabase + Clerk (Recommended — Already Live & $0 Forever!)
+Your repo includes root `vercel.json` (`"framework": "fastapi"`, `"fluid": true`) and `.vercelignore`, so **the entire FastAPI backend + dashboard runs natively on Vercel's Free Hobby tier** — zero Render, zero credit card, zero CORS issues.
+
+- **Already deployed live:** `https://sentinelci-control-plane.vercel.app/dashboard`
+- **Health checks:** `/healthz`, `/readyz`, and `/api/v1/auth/config`
+- **Sign in immediately** using the **Sign in** button in the top header bar (`demo@sentinelci.dev` auto-seeded on startup!).
+- **Connect Supabase PostgreSQL + Clerk SSO (100% Free Tier):**
+  1. Create a free project at **[Supabase](https://supabase.com/)** (or connect Supabase via Vercel Marketplace — Vercel automatically sets `POSTGRES_URL`, which `app/db/session.py` detects and normalizes for PgBouncer Transaction Pooler port `6543` with `sslmode=require` and `prepare_threshold=None`).
+  2. Create a free application at **[Clerk](https://clerk.com/)** and copy `CLERK_PUBLISHABLE_KEY` (`pk_test_...` or `pk_live_...`) and `CLERK_SECRET_KEY`.
+  3. In **Vercel Dashboard -> `sentinelci-control-plane` -> Settings -> Environment Variables**, add:
+     - `DATABASE_URL` (or `POSTGRES_URL` / `SUPABASE_DB_URL`) = `<your Supabase Transaction Pooler postgresql:// connection string>`
+     - `CLERK_PUBLISHABLE_KEY` = `<your Clerk publishable key>`
+     - `CLERK_SECRET_KEY` = `<your Clerk secret key>`
+     - `APP_ENV` = `production`
+     - `STORAGE_BACKEND` = `local`
+     - `LOCAL_STORAGE_DIR` = `/tmp/sentinelci-storage`
+     - `SENTINELCI_AUTO_SEED_DEMO` = `true`
+     - `SENTINELCI_KMS_KEY_ID` = `kms-v1`
+     - `SENTINELCI_JWT_SECRET` = `<any 32+ char random string>`
+     - `SENTINELCI_KMS_MASTER_KEY` = `<any 32+ char random string>`
+     - `SENTINELCI_WORKER_TOKEN` = `<any 32+ char random string>`
+  4. Redeploy with `vercel deploy --prod` (or push to GitHub). The top bar automatically switches to **Sign in (Clerk)** and connects directly to **Supabase PostgreSQL**.
+- **Make it public without a Vercel login:** Go to **Vercel Dashboard -> Project Settings -> Deployment Protection** and turn off **Vercel Authentication**.
+
+### Option B2: Render Manual Free Web Service (NO Blueprint — $0/mo, No Credit Card)
+Instead of Blueprints, create a regular **Web Service** manually:
+1. Push your branch to GitHub.
+2. Create a free Postgres database at **[Supabase](https://supabase.com/)** ($0 forever, never expires like Render's 30-day Postgres).
+3. In [Render Dashboard](https://dashboard.render.com/), click **New + -> Web Service** (NOT Blueprint).
+4. Connect your GitHub repo -> choose **Docker** runtime -> select the **Free ($0/month)** instance type.
+5. Add these Environment Variables:
    - `APP_ENV=production`
+   - `DATABASE_URL=<your Supabase Transaction Pooler postgresql:// connection string>`
+   - `CLERK_PUBLISHABLE_KEY=<your Clerk pk_...>` (optional)
+   - `CLERK_SECRET_KEY=<your Clerk sk_...>` (optional)
    - `STORAGE_BACKEND=local`
    - `LOCAL_STORAGE_DIR=/tmp/sentinelci-storage`
    - `SENTINELCI_AUTO_SEED_DEMO=true`
@@ -143,16 +163,20 @@ This runs `flake8` linting, `node --check app/dashboard/app.js`, and all 82 `pyt
    - `SENTINELCI_KMS_MASTER_KEY=<32+ random chars>`
    - `SENTINELCI_WORKER_TOKEN=<32+ random chars>`
    - `ALLOWED_ORIGINS=https://dashboard-sooty-six-33.vercel.app`
+6. Click **Create Web Service** (`Dockerfile` automatically binds to Render's `$PORT`).
 
-### Option B3: Fly.io (`fly.toml`)
-```bash
-fly launch --copy-config --no-deploy
-fly postgres create --name sentinelci-db
-fly postgres attach sentinelci-db
-fly secrets set \
-  SENTINELCI_JWT_SECRET="$(openssl rand -hex 32)" \
-  SENTINELCI_KMS_MASTER_KEY="$(openssl rand -hex 32)" \
-  SENTINELCI_WORKER_TOKEN="$(openssl rand -hex 32)" \
-  ALLOWED_ORIGINS="https://dashboard-sooty-six-33.vercel.app"
-fly deploy
+### Option B3: Hugging Face Spaces (Docker SDK — $0 Forever, 2 vCPU / 16 GB RAM, No Credit Card)
+1. Create a new Space at [huggingface.co/new-space](https://huggingface.co/new-space) -> choose **Docker -> Blank** -> **CPU basic (Free)**.
+2. Push this repo (`Dockerfile` automatically respects `$PORT`; set `PORT=7860` in Space Variables, plus the same env vars above with your Supabase `DATABASE_URL` and optional Clerk keys).
+3. Your live API & dashboard are served at `https://<your-user>-<space-name>.hf.space/dashboard` (already allowed in `app/dashboard/vercel.json` CSP).
+
+### Option B4: Koyeb Free Web Service ($0/mo)
+1. Go to [app.koyeb.com](https://app.koyeb.com/) -> **Create Web Service -> GitHub -> Docker**.
+2. Choose **Free** instance type, port `8000`, healthcheck `/readyz`, and add your Supabase `DATABASE_URL` + optional Clerk keys + env vars above.
+
+### Connecting the Static Vercel Showcase to Any Hosted Option B URL
+Open:
+```text
+https://dashboard-sooty-six-33.vercel.app/?api=https://<your-free-backend-url>
 ```
+Or click **Sign in** and paste your backend URL into **Control plane URL**.

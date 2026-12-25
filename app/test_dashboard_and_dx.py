@@ -61,6 +61,8 @@ def test_dashboard_html_is_csp_safe_and_accessible() -> None:
         'id="project-dialog"',
         'id="waiver-dialog"',
         'id="view-overview"',
+        'id="header-auth-btn"',
+        'id="clerk-signin-btn"',
         'id="view-walkthrough"',
         'id="explainer-canvas"',
         'id="explainer-recorded-video"',
@@ -230,5 +232,43 @@ def test_option_b_local_storage_and_demo_seeder(tmp_path, monkeypatch) -> None:
     engine.dispose()
 
     # Verify PaaS deployment manifests exist
-    for deploy_file in ("render.yaml", "railway.toml", "fly.toml"):
+    for deploy_file in ("render.yaml", "railway.toml", "fly.toml", "vercel.json"):
         assert (REPO_ROOT / deploy_file).is_file(), f"Missing Option B deploy config: {deploy_file}"
+
+
+def test_clerk_and_supabase_configuration_helpers(monkeypatch) -> None:
+    """Verify Clerk key derivation, /api/v1/auth/config, and Supabase URL normalization."""
+    import base64
+
+    from app.auth.clerk import derive_clerk_frontend_api, get_clerk_config
+    from app.db.session import detect_database_provider, resolve_database_url
+
+    encoded = base64.b64encode(b"demo-app-42.clerk.accounts.dev$").decode("ascii").rstrip("=")
+    pk = f"pk_test_{encoded}"
+    assert derive_clerk_frontend_api(pk) == "demo-app-42.clerk.accounts.dev"
+
+    monkeypatch.setenv("CLERK_PUBLISHABLE_KEY", pk)
+    cfg = get_clerk_config()
+    assert cfg["enabled"] is True
+    assert cfg["issuer"] == "https://demo-app-42.clerk.accounts.dev"
+    assert cfg["jwks_url"] == "https://demo-app-42.clerk.accounts.dev/.well-known/jwks.json"
+
+    monkeypatch.setenv(
+        "POSTGRES_URL",
+        "postgres://postgres.abc:pass@aws-0-us-east-1.pooler.supabase.com:6543/"
+        "postgres?supa=base-pooler.x",
+    )
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    resolved = resolve_database_url()
+    assert resolved.startswith("postgresql+psycopg://")
+    assert "sslmode=require" in resolved
+    assert "supa=" not in resolved
+    assert detect_database_provider() == "supabase"
+
+    client = TestClient(app)
+    resp = client.get("/api/v1/auth/config")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["clerk_enabled"] is True
+    assert body["clerk_frontend_api"] == "demo-app-42.clerk.accounts.dev"
+    assert body["database_provider"] == "supabase"

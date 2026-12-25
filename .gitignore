@@ -29,7 +29,22 @@ tools/jenkins/jenkins.war
 .vercel/
 app/dashboard/.vercel/
 .tools/
+.taste-skill/
+sentinelci-storage/
+.local-artifacts/
 sentinelci-local.db
+*.db
 *.db-journal
 *.db-wal
 *.db-shm
+
+# Personal study guide & internal audit/planning markdown files
+learn.md
+docs/PROJECT_AUDIT.md
+docs/PRODUCTION_GAP_ANALYSIS.md
+docs/DEVELOPMENT_ROADMAP.md
+docs/PRODUCTION_CHECKLIST.md
+docs/RECRUITER_GUIDE.md
+docs/DISCORD_SETUP.md
+app/dashboard/data/summary.md
+proof/README.md

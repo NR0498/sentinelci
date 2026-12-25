@@ -8,6 +8,7 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.auth.clerk import get_clerk_config, sync_clerk_user, verify_clerk_token
 from app.auth.security import (
     SESSION_COOKIE_NAME,
     Principal,
@@ -72,6 +73,36 @@ def _authenticate_api_token(raw_token: str, db: Session) -> Principal:
 
 
 def _authenticate_jwt(raw_token: str, db: Session) -> Principal:
+    try:
+        header = jwt.get_unverified_header(raw_token)
+    except jwt.PyJWTError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired access token.",
+        ) from exc
+
+    if header.get("alg") == "RS256" and get_clerk_config()["enabled"]:
+        try:
+            claims = verify_clerk_token(raw_token)
+            user = sync_clerk_user(db, claims)
+        except (jwt.PyJWTError, KeyError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or expired Clerk session token.",
+            ) from exc
+        if not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="User account is inactive.",
+            )
+        return Principal(
+            user_id=user.id,
+            email=user.email,
+            display_name=user.display_name,
+            auth_method="clerk_jwt",
+            scopes=frozenset({"read", "write", "admin"}),
+        )
+
     try:
         claims = decode_access_token(raw_token)
         user_id = uuid.UUID(str(claims["sub"]))

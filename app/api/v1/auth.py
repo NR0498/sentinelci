@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.auth.clerk import get_clerk_config
 from app.auth.dependencies import get_current_principal
 from app.auth.rbac import require_org_role
 from app.auth.security import (
@@ -23,9 +24,29 @@ from app.auth.security import (
 )
 from app.db.base import utc_now
 from app.db.models import ApiToken, AuditLog, Membership, User
-from app.db.session import get_db
+from app.db.session import detect_database_provider, get_db
 
 router = APIRouter(tags=["auth"])
+
+
+class AuthConfigResponse(BaseModel):
+    clerk_enabled: bool
+    clerk_publishable_key: str | None = None
+    clerk_frontend_api: str | None = None
+    database_provider: str
+    local_auth_enabled: bool = True
+
+
+@router.get("/auth/config", response_model=AuthConfigResponse)
+def get_auth_config() -> AuthConfigResponse:
+    clerk_cfg = get_clerk_config()
+    return AuthConfigResponse(
+        clerk_enabled=bool(clerk_cfg["enabled"]),
+        clerk_publishable_key=clerk_cfg["publishable_key"],
+        clerk_frontend_api=clerk_cfg["frontend_api"],
+        database_provider=detect_database_provider(),
+        local_auth_enabled=True,
+    )
 
 
 class AuthRegisterRequest(BaseModel):

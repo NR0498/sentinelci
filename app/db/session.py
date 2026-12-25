@@ -1,6 +1,7 @@
 import os
 from collections.abc import Generator
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
@@ -11,21 +12,73 @@ from app.db.base import Base
 
 _engine: Engine | None = None
 _session_factory: sessionmaker[Session] | None = None
+_UNSUPPORTED_LIBPQ_PARAMS = {"supa", "pgbouncer"}
+
+
+def _raw_configured_database_url() -> str:
+    for env_name in (
+        "DATABASE_URL",
+        "POSTGRES_URL",
+        "POSTGRES_URL_NON_POOLING",
+        "SUPABASE_DB_URL",
+    ):
+        val = os.getenv(env_name, "").strip()
+        if val:
+            return val
+    return ""
+
+
+def _normalize_postgres_url(url: str) -> str:
+    if url.startswith("postgres://"):
+        url = "postgresql+psycopg://" + url[len("postgres://"):]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+psycopg://" + url[len("postgresql://"):]
+
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    is_supabase = "supabase.co" in host or "supabase.com" in host
+    query_pairs = [
+        (k, v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if k.lower() not in _UNSUPPORTED_LIBPQ_PARAMS
+    ]
+    if is_supabase and not any(k.lower() == "sslmode" for k, _ in query_pairs):
+        query_pairs.append(("sslmode", "require"))
+
+    return urlunsplit(
+        (
+            parts.scheme,
+            parts.netloc,
+            parts.path,
+            urlencode(query_pairs),
+            parts.fragment,
+        )
+    )
+
+
+def detect_database_provider() -> str:
+    url = _raw_configured_database_url().lower()
+    if "supabase.co" in url or "supabase.com" in url or os.getenv("SUPABASE_DB_URL"):
+        return "supabase"
+    if url.startswith(("postgres://", "postgresql://", "postgresql+psycopg://")):
+        return "postgresql"
+    return "sqlite"
 
 
 def resolve_database_url() -> str:
     env = os.getenv("APP_ENV", os.getenv("SENTINELCI_ENV", "local")).strip().lower()
-    url = os.getenv("DATABASE_URL", "").strip()
+    url = _raw_configured_database_url()
     if url:
-        if url.startswith("postgres://"):
-            return "postgresql+psycopg://" + url[len("postgres://"):]
-        if url.startswith("postgresql://"):
-            return "postgresql+psycopg://" + url[len("postgresql://"):]
+        if url.startswith(("postgres://", "postgresql://", "postgresql+psycopg://")):
+            return _normalize_postgres_url(url)
         return url
     if env != "local":
         raise RuntimeError(
-            "DATABASE_URL must be configured when APP_ENV is not 'local'."
+            "DATABASE_URL (or Supabase POSTGRES_URL) must be configured "
+            "when APP_ENV is not 'local'."
         )
+    if os.getenv("VERCEL") == "1":
+        return "sqlite:////tmp/sentinelci-local.db"
     return "sqlite:///./sentinelci-local.db"
 
 
@@ -36,9 +89,17 @@ def _build_engine(database_url: str) -> Engine:
         if database_url.endswith(":memory:") or "mode=memory" in database_url:
             kwargs["poolclass"] = StaticPool
     else:
+        parts = urlsplit(database_url)
+        host = (parts.hostname or "").lower()
+        is_pooler = "pooler.supabase.com" in host or parts.port == 6543
+        if is_pooler:
+            # Disable server-side prepared statements for Supabase PgBouncer Transaction Mode.
+            kwargs["connect_args"] = {"prepare_threshold": None}
         kwargs["pool_pre_ping"] = True
-        kwargs["pool_size"] = int(os.getenv("DB_POOL_SIZE", "10"))
-        kwargs["max_overflow"] = int(os.getenv("DB_MAX_OVERFLOW", "20"))
+        default_pool = "5" if os.getenv("VERCEL") == "1" else "10"
+        default_overflow = "10" if os.getenv("VERCEL") == "1" else "20"
+        kwargs["pool_size"] = int(os.getenv("DB_POOL_SIZE", default_pool))
+        kwargs["max_overflow"] = int(os.getenv("DB_MAX_OVERFLOW", default_overflow))
         kwargs["pool_recycle"] = int(os.getenv("DB_POOL_RECYCLE", "1800"))
 
     engine = create_engine(database_url, **kwargs)

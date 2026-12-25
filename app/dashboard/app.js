@@ -45,6 +45,14 @@
 
   const state = {
     mode: "connecting", // "live" | "demo" | "connecting"
+    liveAvailable: false,
+    authConfig: {
+      clerk_enabled: false,
+      clerk_publishable_key: null,
+      clerk_frontend_api: null,
+      database_provider: "sqlite",
+    },
+    clerk: null,
     apiBase: resolveInitialApiBase(),
     token: sessionStorage.getItem(SESSION_TOKEN_KEY) || "",
     user: null,
@@ -185,27 +193,107 @@
       clamped >= 85 ? "var(--accent)" : clamped >= 60 ? "var(--warn)" : "var(--danger)";
   }
 
+  function dbProviderLabel() {
+    const p = state.authConfig?.database_provider;
+    if (p === "supabase") return "Supabase PostgreSQL";
+    if (p === "postgresql") return "PostgreSQL";
+    return "SQLite";
+  }
+
   function updateAccountUi() {
     const emailEl = $("account-email");
     const authBtn = $("auth-action-btn");
     const mobileBtn = $("mobile-auth-btn");
+    const headerBtn = $("header-auth-btn");
+    const clerkBtn = $("clerk-signin-btn");
+    const clerkNote = $("clerk-status-note");
 
-    if (state.mode === "demo") {
-      emailEl.textContent = "Interactive portfolio demo";
-      authBtn.textContent = "Reconnect";
-      mobileBtn.textContent = "Demo";
-      return;
+    if (clerkBtn && clerkNote) {
+      if (state.authConfig?.clerk_enabled) {
+        clerkBtn.textContent = "Sign in with Clerk";
+        clerkNote.textContent = `Clerk SSO active (${dbProviderLabel()} backend).`;
+      } else {
+        clerkBtn.textContent = "Sign in with Clerk (Configure keys)";
+        clerkNote.textContent =
+          "Add CLERK_PUBLISHABLE_KEY in Vercel env vars to enable Clerk OAuth/passkey login, or sign in with email below.";
+      }
     }
 
     if (state.user) {
       emailEl.textContent = state.user.email;
       authBtn.textContent = "Sign out";
       mobileBtn.textContent = "Sign out";
-    } else {
-      emailEl.textContent = "Not signed in";
-      authBtn.textContent = "Sign in";
-      mobileBtn.textContent = "Sign in";
+      if (headerBtn) headerBtn.textContent = "Sign out";
+      return;
     }
+
+    const signInLabel = state.authConfig?.clerk_enabled ? "Sign in (Clerk)" : "Sign in";
+    emailEl.textContent = state.liveAvailable
+      ? `Preview (${dbProviderLabel()})`
+      : "Interactive portfolio demo";
+    authBtn.textContent = signInLabel;
+    mobileBtn.textContent = "Sign in";
+    if (headerBtn) headerBtn.textContent = signInLabel;
+  }
+
+  async function initClerkIfConfigured() {
+    const cfg = state.authConfig;
+    if (!cfg || !cfg.clerk_enabled || !cfg.clerk_publishable_key || !cfg.clerk_frontend_api) {
+      return null;
+    }
+    if (state.clerk) return state.clerk;
+
+    try {
+      await new Promise((resolve, reject) => {
+        if (window.Clerk) {
+          resolve();
+          return;
+        }
+        const script = document.createElement("script");
+        script.async = true;
+        script.crossOrigin = "anonymous";
+        script.src = `https://${cfg.clerk_frontend_api}/npm/@clerk/clerk-js@5/dist/clerk.browser.js`;
+        script.setAttribute("data-clerk-publishable-key", cfg.clerk_publishable_key);
+        script.addEventListener("load", () => resolve());
+        script.addEventListener("error", () => reject(new Error("Failed to load Clerk JS SDK")));
+        document.head.appendChild(script);
+      });
+
+      if (window.Clerk && typeof window.Clerk.load === "function") {
+        await window.Clerk.load();
+        state.clerk = window.Clerk;
+        state.clerk.addListener(async ({ session }) => {
+          if (session && !state.user) {
+            const clerkJwt = await session.getToken().catch(() => null);
+            if (clerkJwt) {
+              await completeClerkSignIn(clerkJwt);
+            }
+          }
+        });
+        return state.clerk;
+      }
+    } catch (err) {
+      showBanner(`Clerk SDK unavailable: ${err.message}. You can still sign in below.`, "info");
+    }
+    return null;
+  }
+
+  async function completeClerkSignIn(clerkJwt) {
+    state.token = clerkJwt;
+    sessionStorage.setItem(SESSION_TOKEN_KEY, clerkJwt);
+    const me = await apiFetch("/api/v1/auth/me", { suppressAuthModal: true });
+    state.mode = "live";
+    state.user = me;
+    closeDialog("auth-dialog");
+    setConnectionStatus(
+      "good",
+      "Control Plane Live",
+      `Clerk + ${dbProviderLabel()} connected`,
+      "Live API",
+      "good"
+    );
+    updateAccountUi();
+    await loadOrganizationsAndProjects();
   }
 
   function openDialog(id) {
@@ -1463,15 +1551,40 @@
     }
 
     if (!liveHealthy) {
+      state.liveAvailable = false;
       await loadReadOnlyDemoMode();
       return;
+    }
+
+    state.liveAvailable = true;
+    try {
+      const cfgResp = await fetch(apiUrl("/api/v1/auth/config"), {
+        credentials: state.apiBase ? "omit" : "same-origin",
+      });
+      if (cfgResp.ok) {
+        const cfg = await cfgResp.json().catch(() => null);
+        if (cfg && typeof cfg === "object") {
+          state.authConfig = cfg;
+        }
+      }
+    } catch {
+      // Optional auth config endpoint
+    }
+
+    const clerk = await initClerkIfConfigured();
+    if (clerk && clerk.session) {
+      const clerkJwt = await clerk.session.getToken().catch(() => null);
+      if (clerkJwt) {
+        state.token = clerkJwt;
+        sessionStorage.setItem(SESSION_TOKEN_KEY, clerkJwt);
+      }
     }
 
     state.mode = "live";
     setConnectionStatus(
       "good",
       "Control Plane Live",
-      "PostgreSQL + S3 API connected",
+      `${dbProviderLabel()} API connected`,
       "Live API",
       "good"
     );
@@ -1487,12 +1600,14 @@
       setConnectionStatus(
         "good",
         "Control Plane Live",
-        "Click Sign in to switch from preview to live DB",
+        `${dbProviderLabel()} ready · click Sign in`,
         "Live API · Preview",
         "good"
       );
       showBanner(
-        "Control plane is online. You are viewing the interactive preview — click Sign in (use demo@sentinelci.dev) to connect to your live workspace.",
+        state.authConfig?.clerk_enabled
+          ? `Control plane is online (${dbProviderLabel()}). Click Sign in (Clerk) in the top bar to switch to your live database.`
+          : `Control plane is online (${dbProviderLabel()}). Click Sign in in the top bar (or use demo@sentinelci.dev) to switch from preview to your live database.`,
         "info"
       );
     }
@@ -1545,21 +1660,40 @@
       });
     });
 
-    const onAuthClick = () => {
-      if (state.mode === "demo") {
-        $("auth-api-base-input").value = state.apiBase;
-        openDialog("auth-dialog");
+    const onAuthClick = async () => {
+      if (state.user) {
+        if (state.clerk && typeof state.clerk.signOut === "function") {
+          try {
+            await state.clerk.signOut();
+          } catch {
+            // Continue local session cleanup
+          }
+        }
+        handleSignOut();
         return;
       }
-      if (state.user) {
-        handleSignOut();
-      } else {
-        $("auth-api-base-input").value = state.apiBase;
-        openDialog("auth-dialog");
+      if (state.clerk && typeof state.clerk.openSignIn === "function") {
+        state.clerk.openSignIn();
+        return;
       }
+      $("auth-api-base-input").value = state.apiBase;
+      openDialog("auth-dialog");
     };
     $("auth-action-btn").addEventListener("click", onAuthClick);
     $("mobile-auth-btn").addEventListener("click", onAuthClick);
+    $("header-auth-btn").addEventListener("click", onAuthClick);
+    $("clerk-signin-btn").addEventListener("click", () => {
+      if (state.clerk && typeof state.clerk.openSignIn === "function") {
+        closeDialog("auth-dialog");
+        state.clerk.openSignIn();
+      } else {
+        setInlineMessage(
+          "auth-error",
+          "CLERK_PUBLISHABLE_KEY is not configured on this server yet. Add it in Vercel Project Settings -> Environment Variables, or sign in with email below.",
+          false
+        );
+      }
+    });
     $("watch-tour-btn").addEventListener("click", () => switchView("walkthrough"));
 
     $("auth-register-form").addEventListener("submit", async (event) => {

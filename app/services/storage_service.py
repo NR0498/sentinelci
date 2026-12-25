@@ -41,9 +41,18 @@ class StorageService:
             "APP_ENV", os.getenv("SENTINELCI_ENV", "local")
         ).strip().lower()
         is_local = self.env == "local"
-        self.backend = os.getenv("STORAGE_BACKEND", "s3").strip().lower()
+        on_vercel = os.getenv("VERCEL") == "1"
+        default_backend = (
+            "local"
+            if on_vercel and not os.getenv("S3_BUCKET", "").strip()
+            else "s3"
+        )
+        self.backend = os.getenv("STORAGE_BACKEND", default_backend).strip().lower()
+        default_storage_dir = (
+            "/tmp/sentinelci-storage" if on_vercel else "./sentinelci-storage"
+        )
         self.local_root = Path(
-            os.getenv("LOCAL_STORAGE_DIR", "./sentinelci-storage")
+            os.getenv("LOCAL_STORAGE_DIR", default_storage_dir)
         ).resolve()
 
         self.endpoint_url = (

@@ -1,10 +1,13 @@
+# Note: Render Blueprint sync requires a paid plan.
+# For $0 hosting on Render, create a regular Web Service manually (Docker, Free tier)
+# instead of using Blueprints, or deploy directly on Vercel Hobby (100% free via root vercel.json).
 services:
   - type: web
     name: sentinelci-control-plane
     runtime: docker
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    plan: starter
+    plan: free
     healthCheckPath: /readyz
     envVars:
       - key: APP_ENV

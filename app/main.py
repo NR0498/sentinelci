@@ -66,7 +66,8 @@ dashboard_dir = Path(__file__).resolve().parent / "dashboard"
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
-    if os.getenv("SENTINELCI_AUTO_SEED_DEMO", "").strip().lower() in {
+    default_seed = "true" if os.getenv("VERCEL") == "1" else ""
+    if os.getenv("SENTINELCI_AUTO_SEED_DEMO", default_seed).strip().lower() in {
         "1",
         "true",
         "yes",
@@ -147,14 +148,52 @@ async def security_headers_and_request_logging(request: Request, call_next):
     response.headers["Permissions-Policy"] = (
         "camera=(), microphone=(), geolocation=()"
     )
+    clerk_origin = ""
+    try:
+        from app.auth.clerk import get_clerk_config
+
+        clerk_cfg = get_clerk_config()
+        if clerk_cfg["enabled"] and clerk_cfg["frontend_api"]:
+            clerk_origin = f" https://{clerk_cfg['frontend_api']}"
+    except Exception:
+        clerk_origin = ""
+
+    script_src = (
+        f"'self'{clerk_origin} https://challenges.cloudflare.com"
+        if clerk_origin
+        else "'self'"
+    )
+    connect_src = (
+        f"'self' https://api.github.com{clerk_origin} https://clerk-telemetry.com"
+        if clerk_origin
+        else "'self' https://api.github.com"
+    )
+    img_src = (
+        f"'self' data: blob: https://img.clerk.com{clerk_origin}"
+        if clerk_origin
+        else "'self' data: blob:"
+    )
+    frame_src = (
+        f"frame-src 'self'{clerk_origin} https://challenges.cloudflare.com; "
+        if clerk_origin
+        else ""
+    )
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
-        "script-src 'self'; "
-        "style-src 'self'; "
+        f"script-src {script_src}; "
+        "style-src 'self' 'unsafe-inline'; "
+        if clerk_origin
+        else (
+            "default-src 'self'; "
+            "script-src 'self'; "
+            "style-src 'self'; "
+        )
+    ) + (
         "font-src 'self' data:; "
-        "img-src 'self' data: blob:; "
+        f"img-src {img_src}; "
         "media-src 'self' blob:; "
-        "connect-src 'self' https://api.github.com; "
+        f"connect-src {connect_src}; "
+        f"{frame_src}"
         "frame-ancestors 'none'; "
         "base-uri 'self'"
     )

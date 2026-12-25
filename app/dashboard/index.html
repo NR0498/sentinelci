@@ -217,6 +217,9 @@
           </div>
           <div class="header-actions scope">
             <span id="mode-pill" class="pill neutral">Connecting</span>
+            <button id="header-auth-btn" class="button secondary" type="button">
+              Sign in
+            </button>
             <button id="watch-tour-btn" class="button secondary" type="button">
               <svg class="ui-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                 <circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.75" />
@@ -819,21 +822,30 @@
           </svg>
         </button>
       </div>
+      <div id="clerk-auth-section" class="stack-form">
+        <button id="clerk-signin-btn" class="button primary" type="button">
+          Continue with Clerk
+        </button>
+        <p id="clerk-status-note" class="panel-sub">
+          Clerk SSO activates automatically when CLERK_PUBLISHABLE_KEY is set on your server.
+        </p>
+      </div>
+      <hr class="divider" />
       <form id="auth-register-form" class="stack-form">
         <div class="field">
           <label for="auth-api-base-input">Control plane URL (leave blank for same host)</label>
-          <input id="auth-api-base-input" type="url" placeholder="https://sentinelci-control-plane.onrender.com" />
+          <input id="auth-api-base-input" type="url" placeholder="https://sentinelci-control-plane.vercel.app" />
         </div>
         <div class="field">
           <label for="auth-email">Work email (use demo@sentinelci.dev for seeded workspace)</label>
-          <input id="auth-email" type="email" placeholder="demo@sentinelci.dev" required />
+          <input id="auth-email" type="email" value="demo@sentinelci.dev" placeholder="demo@sentinelci.dev" required />
         </div>
         <div class="field">
           <label for="auth-name">Display name</label>
-          <input id="auth-name" type="text" placeholder="Demo Maintainer" required />
+          <input id="auth-name" type="text" value="Demo Maintainer" placeholder="Demo Maintainer" required />
         </div>
         <div id="auth-error" class="inline-msg error" aria-live="polite"></div>
-        <button class="button primary" type="submit">Sign in</button>
+        <button class="button secondary" type="submit">Sign in with email</button>
       </form>
       <hr class="divider" />
       <form id="auth-token-form" class="stack-form">

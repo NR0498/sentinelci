@@ -1,0 +1,4 @@
+{
+  "framework": "fastapi",
+  "fluid": true
+}
